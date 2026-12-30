@@ -44,8 +44,12 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Deploy to Vercel
 
-Push this directory to GitHub and import into Vercel (zero environment variables required), or run:
+Push this directory to GitHub and import into Vercel, or run:
 
 ```bash
 npx vercel
 ```
+
+### Optional Environment Variables (see `.env.example`)
+- `BSC_TESTNET_RELAYER_PRIVATE_KEY` — Enables **gasless live BSC Testnet transactions** via `/api/relayer-settle` so mobile contributors with zero wallet extensions still receive live on-chain BscScan Testnet receipts.
+- `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` — Enables the **WalletConnect v2 (Reown)** QR & mobile wallet selector modal (free Project ID from [cloud.reown.com](https://cloud.reown.com)).

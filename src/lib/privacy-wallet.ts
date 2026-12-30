@@ -32,6 +32,7 @@ export interface Eip1193Provider {
   request: (args: Eip1193RequestArgs) => Promise<unknown>;
   on?: (event: string, listener: (...args: unknown[]) => void) => void;
   removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
+  disconnect?: () => Promise<void>;
   isMetaMask?: boolean;
   isRabby?: boolean;
   isCoinbaseWallet?: boolean;
@@ -47,6 +48,14 @@ export interface DiscoveredWallet {
   rdns: string;
   icon?: string;
   provider: Eip1193Provider;
+}
+
+export interface RelayerStatus {
+  configured: boolean;
+  relayerAddress?: string;
+  balanceBnb?: string;
+  chainId: number;
+  chainName: string;
 }
 
 interface Eip6963ProviderDetail {
@@ -75,6 +84,48 @@ interface ProviderRpcError {
 }
 
 let activeProviderRef: Eip1193Provider | null = null;
+let activeWalletConnectRef: Eip1193Provider | null = null;
+
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent
+  );
+}
+
+export function getMobileWalletDeepLinks(currentUrl: string): {
+  metamask: string;
+  trust: string;
+} {
+  const cleanDappUrl = currentUrl.replace(/^https?:\/\//i, "");
+  return {
+    metamask: `https://link.metamask.io/dapp/${cleanDappUrl}`,
+    trust: `https://link.trustwallet.com/open_url?coin_id=20000714&url=${encodeURIComponent(
+      currentUrl
+    )}`,
+  };
+}
+
+export function getWalletConnectProjectId(): string | null {
+  const id = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID?.trim();
+  return id && id.length >= 16 ? id : null;
+}
+
+export async function fetchRelayerStatus(): Promise<RelayerStatus> {
+  try {
+    const res = await fetch("/api/relayer-settle", { cache: "no-store" });
+    if (!res.ok) {
+      throw new Error("Status unavailable");
+    }
+    return (await res.json()) as RelayerStatus;
+  } catch {
+    return {
+      configured: false,
+      chainId: BSC_TESTNET_CONFIG.chainId,
+      chainName: BSC_TESTNET_CONFIG.chainName,
+    };
+  }
+}
 
 function inferLegacyWalletName(provider: Eip1193Provider): string {
   if (provider.isRabby) return "Rabby Wallet";
@@ -98,8 +149,8 @@ function inferLegacyRdns(provider: Eip1193Provider): string {
 
 /**
  * Discovers installed EVM wallets via EIP-6963 (eliminating `window.ethereum`
- * collisions when multiple extensions like MetaMask, Rabby, Phantom, or Trust
- * are installed simultaneously) with fallback to legacy `window.ethereum`.
+ * collisions when multiple extensions are installed simultaneously) with
+ * fallback to legacy `window.ethereum`.
  */
 export async function discoverInjectedWallets(
   timeoutMs = 250
@@ -136,7 +187,6 @@ export async function discoverInjectedWallets(
     }, timeoutMs);
   });
 
-  // Fallback / supplement with legacy window.ethereum.providers or window.ethereum
   const ethWindow = window as EthereumWindow;
   const legacyRoot = ethWindow.ethereum;
   if (legacyRoot) {
@@ -162,7 +212,6 @@ export async function discoverInjectedWallets(
     }
   }
 
-  // Sort MetaMask & dedicated EVM wallets first for clean default UX
   const priority = (rdns: string): number => {
     if (rdns.includes("metamask")) return 0;
     if (rdns.includes("rabby")) return 1;
@@ -202,6 +251,18 @@ export function getActiveWalletProvider(): Eip1193Provider | null {
   return getFallbackEthereumProvider();
 }
 
+export async function disconnectActiveWallet(): Promise<void> {
+  if (activeWalletConnectRef?.disconnect) {
+    try {
+      await activeWalletConnectRef.disconnect();
+    } catch {
+      // Ignore disconnect errors on stale sessions
+    }
+  }
+  activeWalletConnectRef = null;
+  activeProviderRef = null;
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
   const bytes = new Uint8Array(clean.length / 2);
@@ -232,7 +293,7 @@ function parseChainId(chainIdVal: unknown): number {
 function formatWeiHexToBnb(weiHex: string): string {
   try {
     const wei = BigInt(weiHex);
-    const divisor = BigInt("1000000000000000000"); // 10^18
+    const divisor = BigInt("1000000000000000000");
     const whole = wei / divisor;
     const remainder = wei % divisor;
     const fracStr = remainder.toString().padStart(18, "0").slice(0, 4);
@@ -263,14 +324,14 @@ function formatFriendlyWalletError(err: unknown): string {
   const code = rpcErr?.code ?? rpcErr?.data?.originalError?.code;
   const raw = (rpcErr?.message ?? (err instanceof Error ? err.message : "")).trim();
 
-  if (code === 4001) {
-    return "Connection request was rejected in your wallet.";
+  if (code === 4001 || raw.toLowerCase().includes("user rejected")) {
+    return "Connection request was cancelled in your wallet.";
   }
   if (code === -32002) {
     return "A wallet popup is already pending. Open your wallet extension to approve it.";
   }
   if (raw.toLowerCase().includes("not connected") || code === 4900) {
-    return "Wallet extension is locked or conflicting with another wallet. Unlock your wallet (or pick it directly below) and try again.";
+    return "Wallet extension is locked or conflicting with another wallet. Unlock your wallet (or use Gasless Payouts / WalletConnect) and try again.";
   }
   return raw || "Could not connect wallet. Ensure your Web3 wallet is unlocked.";
 }
@@ -349,7 +410,7 @@ export async function generateShieldedKeyring(): Promise<ShieldedKeyring> {
         createdAt: new Date().toISOString(),
       };
     } catch {
-      // Fall back to deterministic Web Crypto derivation if WASM fails in a restricted browser
+      // Fall back to deterministic Web Crypto derivation if WASM fails
     }
   }
 
@@ -423,8 +484,7 @@ export async function verifyAnomaPayAddress(
 
 /**
  * Switches the given (or active) Web3 wallet to BNB Smart Chain Testnet (chainId 97 / 0x61),
- * automatically adding the network via `wallet_addEthereumChain` when missing (including
- * nested 4902 / -32603 errors across MetaMask, Rabby, Trust, and Coinbase wallets).
+ * automatically adding the network via `wallet_addEthereumChain` when missing.
  */
 export async function switchToBscTestnet(
   targetProvider?: Eip1193Provider | null
@@ -468,7 +528,6 @@ export async function switchToBscTestnet(
             },
           ],
         });
-        // Some wallets add without auto-switching; request switch again
         try {
           await provider.request({
             method: "wallet_switchEthereumChain",
@@ -519,6 +578,7 @@ export interface ConnectedBscWallet {
   chainId: number;
   isCorrectChain: boolean;
   isInjected: boolean;
+  connectionType: "injected" | "walletconnect";
   balanceBnb: string;
   walletName: string;
   switchWarning?: string;
@@ -568,7 +628,7 @@ export async function connectBscTestnetWallet(
 
   if (!provider) {
     throw new Error(
-      "No Web3 wallet detected. Install MetaMask or Rabby, or keep Shielded Demo Mode ON."
+      "No browser wallet detected. Use Gasless Shielded Payouts (no wallet needed), WalletConnect, or open in MetaMask / Trust Wallet mobile."
     );
   }
 
@@ -589,9 +649,9 @@ export async function connectBscTestnetWallet(
   }
 
   activeProviderRef = provider;
+  activeWalletConnectRef = null;
   const address = accounts[0];
 
-  // Immediately prompt automatic switch/add to BNB Smart Chain Testnet (Chain ID 97)
   const switchResult = await switchToBscTestnet(provider);
   const balanceBnb = await readWalletBalance(address, provider);
 
@@ -600,8 +660,74 @@ export async function connectBscTestnetWallet(
     chainId: switchResult.chainId,
     isCorrectChain: switchResult.switched,
     isInjected: true,
+    connectionType: "injected",
     balanceBnb,
     walletName,
+    switchWarning: switchResult.switched ? undefined : switchResult.error,
+  };
+}
+
+/**
+ * Connects any mobile or desktop wallet via WalletConnect v2 (Reown) QR / deep-link modal
+ * and switches to BNB Smart Chain Testnet (Chain ID 97).
+ */
+export async function connectWalletConnect(): Promise<ConnectedBscWallet> {
+  if (typeof window === "undefined") {
+    throw new Error("WalletConnect is only available in the browser.");
+  }
+
+  const projectId = getWalletConnectProjectId();
+  if (!projectId) {
+    throw new Error(
+      "WalletConnect Project ID is not configured yet. Add NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID in Vercel (free from cloud.reown.com), or use Gasless Payouts / mobile deep links."
+    );
+  }
+
+  const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
+
+  const wcProvider = await EthereumProvider.init({
+    projectId,
+    optionalChains: [BSC_TESTNET_CONFIG.chainId, 56],
+    showQrModal: true,
+    rpcMap: {
+      [BSC_TESTNET_CONFIG.chainId]: BSC_TESTNET_CONFIG.rpcUrl,
+    },
+    metadata: {
+      name: "EgoShield",
+      description:
+        "Privacy-first POV robotics data marketplace on BNB Chain powered by AnomaPay & Nym.",
+      url: window.location.origin,
+      icons: [`${window.location.origin}/favicon.ico`],
+    },
+  });
+
+  try {
+    await wcProvider.connect();
+  } catch (err: unknown) {
+    throw new Error(formatFriendlyWalletError(err));
+  }
+
+  const accounts = wcProvider.accounts;
+  if (!accounts || accounts.length === 0) {
+    throw new Error("WalletConnect session did not return an account.");
+  }
+
+  const eipProvider = wcProvider as unknown as Eip1193Provider;
+  activeProviderRef = eipProvider;
+  activeWalletConnectRef = eipProvider;
+
+  const address = accounts[0];
+  const switchResult = await switchToBscTestnet(eipProvider);
+  const balanceBnb = await readWalletBalance(address, eipProvider);
+
+  return {
+    address,
+    chainId: switchResult.chainId,
+    isCorrectChain: switchResult.switched,
+    isInjected: true,
+    connectionType: "walletconnect",
+    balanceBnb,
+    walletName: "WalletConnect",
     switchWarning: switchResult.switched ? undefined : switchResult.error,
   };
 }
@@ -615,8 +741,11 @@ export interface ShieldedSettlementParams {
 }
 
 /**
- * Executes a shielded batch settlement on BNB Smart Chain Testnet.
- * Always ensures the connected wallet is on Chain ID 97 before sending.
+ * Executes a shielded batch settlement on BNB Smart Chain Testnet:
+ * 1. When `useLiveWallet` is enabled with a connected wallet, broadcasts via that wallet (Chain 97).
+ * 2. Otherwise (Gasless / Mobile-First default), attempts `/api/relayer-settle` so even walletless
+ *    mobile users get a real BSC Testnet commitment tx on BscScan; falls back cleanly to demo mode
+ *    if the server relayer key is not configured yet.
  */
 export async function executeShieldedSettlement(
   params: ShieldedSettlementParams
@@ -682,8 +811,11 @@ export async function executeShieldedSettlement(
 
   let txHash = `0x${await sha256Hex(`simulated-bsc-tx:${poolCommitment}:${nullifierHash}`)}`;
   let isLiveTestnetTx = false;
+  let settlementMode: "relayer" | "wallet" | "demo" = "demo";
+  let relayerAddress: string | undefined;
 
   const provider = getFallbackEthereumProvider();
+
   if (useLiveWallet && connectedAddress && provider) {
     try {
       const switched = await switchToBscTestnet(provider);
@@ -702,10 +834,40 @@ export async function executeShieldedSettlement(
         if (typeof liveHash === "string" && liveHash.startsWith("0x")) {
           txHash = liveHash;
           isLiveTestnetTx = true;
+          settlementMode = "wallet";
         }
       }
     } catch {
       isLiveTestnetTx = false;
+    }
+  } else {
+    // Gasless / Walletless path: try live BSC Testnet Relayer API first
+    try {
+      const res = await fetch("/api/relayer-settle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          poolCommitment,
+          nullifierHash,
+          recipientPayAddress: normalizedRecipient,
+          submissionIds,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          txHash?: string;
+          relayerAddress?: string;
+        };
+        if (data.ok && typeof data.txHash === "string" && data.txHash.startsWith("0x")) {
+          txHash = data.txHash;
+          isLiveTestnetTx = true;
+          settlementMode = "relayer";
+          relayerAddress = data.relayerAddress;
+        }
+      }
+    } catch {
+      // Relayer unreachable or unconfigured: stay cleanly in demo fallback
     }
   }
 
@@ -717,6 +879,8 @@ export async function executeShieldedSettlement(
     protocol,
     txHash,
     isLiveTestnetTx,
+    settlementMode,
+    relayerAddress,
     nullifierHash,
     poolCommitment,
     recipientPayAddress: normalizedRecipient,

@@ -79,6 +79,8 @@ export interface SettlementReceipt {
   protocol: PrivacyProtocol;
   txHash: string;
   isLiveTestnetTx: boolean;
+  settlementMode?: "relayer" | "wallet" | "demo";
+  relayerAddress?: string;
   nullifierHash: string;
   poolCommitment: string;
   recipientPayAddress: string;
