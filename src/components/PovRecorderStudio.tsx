@@ -142,7 +142,7 @@ function getHardwareTierBadge(capabilities: HardwareCapabilities): {
     };
   }
   return {
-    shortLabel: "Demo Simulator",
+    shortLabel: "Preview Mode",
     classes: "border-cyan-500/40 bg-cyan-500/15 text-cyan-300",
   };
 }
@@ -150,6 +150,11 @@ function getHardwareTierBadge(capabilities: HardwareCapabilities): {
 function truncateNymAddress(address: string): string {
   if (address.length <= 26) return address;
   return `${address.slice(0, 12)}…${address.slice(-10)}`;
+}
+
+function truncateGatewayId(gatewayId: string): string {
+  if (gatewayId.length <= 18) return gatewayId;
+  return `${gatewayId.slice(0, 8)}…${gatewayId.slice(-6)}`;
 }
 
 function pixelateRegion(
@@ -572,6 +577,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   // Nym Mixnet client state
   const [nymState, setNymState] = useState<NymConnectionState>("idle");
   const [nymAddress, setNymAddress] = useState<string | null>(null);
+  const [nymGatewayId, setNymGatewayId] = useState<string | null>(null);
   const [nymIsLive, setNymIsLive] = useState(false);
   const [nymErrorNote, setNymErrorNote] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -707,6 +713,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     const info = getNymClientInfo();
     setNymState(info.state);
     setNymAddress(info.selfAddress);
+    setNymGatewayId(info.gatewayId);
     setNymIsLive(info.isLiveMixnet);
 
     void fetch("/api/verify-clip")
@@ -806,7 +813,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     setNymErrorNote(null);
     const result = await connectNymMixnet(8000);
     setNymState(result.state);
-    setNymAddress(result.selfAddress);
+    setNymAddress(result.isLiveMixnet ? result.selfAddress : null);
+    setNymGatewayId(result.gatewayId);
     setNymIsLive(result.isLiveMixnet);
     setNymErrorNote(result.error ?? null);
   };
@@ -848,7 +856,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       ) {
         if (!cancelled) {
           setCameraNotice(
-            "Camera API unavailable in this browser context. Switched to Demo POV Simulator."
+            "Camera API unavailable in this browser context. Switched to Preview Mode."
           );
           setInputMode("demo");
         }
@@ -902,7 +910,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       } catch {
         if (!cancelled) {
           setCameraNotice(
-            "Camera permission denied or no webcam detected — running in Demo POV Simulator Mode so you can still test real-time redaction & encryption."
+            "Camera permission denied or no webcam detected — running in Preview Mode so you can still test real-time redaction & encryption."
           );
           setInputMode("demo");
         }
@@ -1402,7 +1410,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
       let nymRouting: SubmissionRecord["nymRouting"] | undefined;
       if (nymMixnetRouted) {
-        setSubmitStepLabel("Routing commitment via Nym Mixnet...");
+        setSubmitStepLabel("Verifying 3-hop Nym Sphinx round-trip...");
         if (nymState === "idle") {
           setNymState("connecting");
         }
@@ -1415,6 +1423,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         const info = getNymClientInfo();
         setNymState(info.state);
         setNymAddress(info.selfAddress);
+        setNymGatewayId(info.gatewayId ?? nymRouting.gatewayId ?? null);
         setNymIsLive(info.isLiveMixnet);
       }
 
@@ -1544,7 +1553,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             } disabled:cursor-not-allowed disabled:opacity-50`}
           >
             <MonitorPlay className="h-4 w-4 shrink-0" />
-            <span className="truncate">Demo Simulator</span>
+            <span className="truncate">Preview Mode</span>
           </button>
         </div>
 
@@ -1601,7 +1610,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700/80 bg-zinc-950/80 px-2 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur sm:gap-1.5 sm:px-3 sm:py-1 sm:text-xs">
                   <Sparkles className="h-3 w-3 text-amber-400 sm:h-3.5 sm:w-3.5" />
-                  {inputMode === "demo" ? "DEMO POV FEED" : "LIVE POV FEED"}
+                  {inputMode === "demo" ? "PREVIEW FEED" : "LIVE POV FEED"}
                 </span>
               )}
             </div>
@@ -1942,13 +1951,13 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       {nymState === "connecting" && (
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-amber-300">
                           <Loader2 className="h-3 w-3 animate-spin" />
-                          Connecting...
+                          Connecting to Nym...
                         </span>
                       )}
-                      {nymState === "fallback" && (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-amber-300">
+                      {nymState === "unreachable" && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-amber-300">
                           <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                          Gateway Fallback
+                          Nym Gateway Blocked by Network
                         </span>
                       )}
                       {nymState === "idle" && (
@@ -1962,7 +1971,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                         </button>
                       )}
 
-                      {nymState === "fallback" && (
+                      {nymState === "unreachable" && (
                         <button
                           type="button"
                           onClick={handleConnectNym}
@@ -1973,26 +1982,35 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       )}
                     </div>
 
-                    {nymAddress && (
+                    {nymIsLive && nymGatewayId && (
                       <div
                         className="mt-2 min-w-0 truncate font-mono text-[11px] text-zinc-400"
+                        title={nymGatewayId}
+                      >
+                        <span className="text-zinc-500">Gateway ID: </span>
+                        <span className="text-emerald-300">
+                          {truncateGatewayId(nymGatewayId)}
+                        </span>
+                      </div>
+                    )}
+
+                    {nymIsLive && nymAddress && (
+                      <div
+                        className="mt-1 min-w-0 truncate font-mono text-[11px] text-zinc-400"
                         title={nymAddress}
                       >
                         <span className="text-zinc-500">Nym Addr: </span>
-                        <span
-                          className={
-                            nymIsLive ? "text-emerald-300" : "text-amber-200/90"
-                          }
-                        >
+                        <span className="text-zinc-300">
                           {truncateNymAddress(nymAddress)}
                         </span>
                       </div>
                     )}
 
-                    {nymState === "fallback" && nymErrorNote && (
+                    {nymState === "unreachable" && (
                       <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-500">
-                        Gateway unreachable in this network; local 3-hop Sphinx
-                        simulation active.
+                        {nymErrorNote
+                          ? "Network or firewall blocked validator.nymtech.net; EgoShield still stores zero contributor IP addresses."
+                          : "Nym gateway unreachable on this network; zero contributor IP is logged."}
                       </p>
                     )}
                   </div>
@@ -2001,22 +2019,63 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             </div>
 
             {nymMixnetRouted && (
-              <div className="mt-4 min-w-0 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 font-mono text-[11px] text-amber-200/90">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-amber-400">
-                  <span>NYM MIXNET TELEMETRY</span>
+              <div className="mt-4 min-w-0 space-y-2 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 font-mono text-[11px] text-amber-200/90">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-amber-400">
+                  <span className="font-semibold">NYM MIXNET TELEMETRY</span>
                   <span>
                     {nymState === "connected"
                       ? "LIVE WASM · 3 HOPS"
                       : nymState === "connecting"
                         ? "HANDSHAKING..."
-                        : nymState === "fallback"
-                          ? "FALLBACK · 3 HOPS"
+                        : nymState === "unreachable"
+                          ? "BLOCKED · 3 HOPS"
                           : "STANDBY · 3 HOPS"}
                   </span>
                 </div>
-                <div className="mt-1 text-zinc-400">
-                  Client → Mix1 → Mix2 → Mix3 → Nym Gateway
+
+                <div className="text-zinc-300">
+                  Client → Mix1 → Mix2 → Mix3 → Gateway
                 </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                    Zero Contributor IP Logged
+                  </span>
+
+                  {nymIsLive && nymGatewayId && (
+                    <span
+                      title={nymGatewayId}
+                      className="inline-flex max-w-full items-center gap-1 truncate rounded-full border border-zinc-700/80 bg-zinc-950/90 px-2 py-0.5 text-[10px] text-zinc-300"
+                    >
+                      GW: {truncateGatewayId(nymGatewayId)}
+                    </span>
+                  )}
+                </div>
+
+                {submittedRecord?.nymRouting && (
+                  <div className="border-t border-amber-500/15 pt-2">
+                    {submittedRecord.nymRouting.sphinxEchoVerified ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        Sphinx Round-Trip Verified ·{" "}
+                        {submittedRecord.nymRouting.latencyMs}ms
+                      </span>
+                    ) : submittedRecord.nymRouting.isLiveMixnet &&
+                      submittedRecord.nymRouting.packetSent ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                        <Network className="h-3 w-3 shrink-0" />
+                        Sent via Nym Gateway ·{" "}
+                        {submittedRecord.nymRouting.latencyMs}ms
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        Nym Gateway Blocked by Network
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2451,29 +2510,87 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                             AI Verified {submittedRecord.aiVerification.confidence}%
                           </span>
                         )}
-                        {submittedRecord.nymRouting && (
-                          <>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
-                                submittedRecord.nymRouting.isLiveMixnet
-                                  ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                                  : "border border-amber-500/40 bg-amber-500/15 text-amber-300"
-                              }`}
-                            >
-                              <Network className="h-3 w-3 shrink-0" />
-                              {submittedRecord.nymRouting.isLiveMixnet
-                                ? "Live Nym Mixnet"
-                                : "Fallback"}
-                            </span>
-                            <span className="min-w-0 max-w-full truncate text-zinc-400">
-                              {submittedRecord.nymRouting.latencyMs}ms ·{" "}
-                              {truncateNymAddress(
-                                submittedRecord.nymRouting.mixnetAddress
-                              )}
-                            </span>
-                          </>
-                        )}
                       </div>
+
+                      {submittedRecord.nymRouting && (
+                        <div className="mt-3 min-w-0 space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 font-mono text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {submittedRecord.nymRouting.sphinxEchoVerified ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-300">
+                                <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                Sphinx Round-Trip Verified ·{" "}
+                                {submittedRecord.nymRouting.latencyMs}ms
+                              </span>
+                            ) : submittedRecord.nymRouting.isLiveMixnet &&
+                              submittedRecord.nymRouting.packetSent ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-0.5 font-semibold text-cyan-300">
+                                <Network className="h-3 w-3 shrink-0" />
+                                Sent via Nym Gateway ·{" "}
+                                {submittedRecord.nymRouting.latencyMs}ms
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-300">
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                Nym Gateway Blocked by Network
+                              </span>
+                            )}
+
+                            {submittedRecord.nymRouting.zeroIpStored !==
+                              false && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                <ShieldCheck className="h-3 w-3 shrink-0" />
+                                Zero Contributor IP Logged
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-[10px] text-zinc-400">
+                            {submittedRecord.nymRouting.hops ?? 3}-Hop Sphinx
+                            Route:{" "}
+                            <span className="text-zinc-200">
+                              Client → Mix1 → Mix2 → Mix3 → Gateway
+                            </span>
+                          </div>
+
+                          {submittedRecord.nymRouting.isLiveMixnet ? (
+                            <div className="grid grid-cols-1 gap-1.5 text-[10px] text-zinc-400 sm:grid-cols-2">
+                              {submittedRecord.nymRouting.gatewayId && (
+                                <div
+                                  className="min-w-0 truncate"
+                                  title={submittedRecord.nymRouting.gatewayId}
+                                >
+                                  <span className="text-zinc-500">
+                                    Gateway ID:{" "}
+                                  </span>
+                                  <span className="text-emerald-300">
+                                    {truncateGatewayId(
+                                      submittedRecord.nymRouting.gatewayId
+                                    )}
+                                  </span>
+                                </div>
+                              )}
+                              <div
+                                className="min-w-0 truncate"
+                                title={submittedRecord.nymRouting.mixnetAddress}
+                              >
+                                <span className="text-zinc-500">
+                                  Nym Addr:{" "}
+                                </span>
+                                <span className="text-zinc-300">
+                                  {truncateNymAddress(
+                                    submittedRecord.nymRouting.mixnetAddress
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="text-[10px] text-zinc-500">
+                              Nym gateway unreachable on this network; encrypted
+                              commitment queued with zero contributor IP logged.
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 

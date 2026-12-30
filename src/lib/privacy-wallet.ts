@@ -1,10 +1,16 @@
+import { encodeFunctionData } from "viem";
 import type {
+  EncryptedKeyringBackup,
   PrivacyProtocol,
   SettlementReceipt,
   ShieldedKeyring,
   SubmissionRecord,
 } from "@/types/egoshield";
 import { encodeBase58, randomHex, sha256Hex } from "@/lib/crypto";
+import {
+  EGOSHIELD_POOL_ABI,
+  EGOSHIELD_POOL_ADDRESS,
+} from "@/lib/egoshield-contract";
 
 export const BSC_TESTNET_CONFIG = {
   chainId: 97,
@@ -54,6 +60,7 @@ export interface RelayerStatus {
   configured: boolean;
   relayerAddress?: string;
   balanceBnb?: string;
+  contractAddress: string;
   chainId: number;
   chainName: string;
 }
@@ -84,7 +91,6 @@ interface ProviderRpcError {
 }
 
 let activeProviderRef: Eip1193Provider | null = null;
-let activeWalletConnectRef: Eip1193Provider | null = null;
 
 export function isMobileBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -106,21 +112,25 @@ export function getMobileWalletDeepLinks(currentUrl: string): {
   };
 }
 
-export function getWalletConnectProjectId(): string | null {
-  const id = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID?.trim();
-  return id && id.length >= 16 ? id : null;
-}
-
 export async function fetchRelayerStatus(): Promise<RelayerStatus> {
   try {
     const res = await fetch("/api/relayer-settle", { cache: "no-store" });
     if (!res.ok) {
       throw new Error("Status unavailable");
     }
-    return (await res.json()) as RelayerStatus;
+    const data = (await res.json()) as Partial<RelayerStatus>;
+    return {
+      configured: Boolean(data.configured),
+      relayerAddress: data.relayerAddress,
+      balanceBnb: data.balanceBnb,
+      contractAddress: data.contractAddress || EGOSHIELD_POOL_ADDRESS,
+      chainId: data.chainId ?? BSC_TESTNET_CONFIG.chainId,
+      chainName: data.chainName ?? BSC_TESTNET_CONFIG.chainName,
+    };
   } catch {
     return {
       configured: false,
+      contractAddress: EGOSHIELD_POOL_ADDRESS,
       chainId: BSC_TESTNET_CONFIG.chainId,
       chainName: BSC_TESTNET_CONFIG.chainName,
     };
@@ -252,20 +262,32 @@ export function getActiveWalletProvider(): Eip1193Provider | null {
 }
 
 export async function disconnectActiveWallet(): Promise<void> {
-  if (activeWalletConnectRef?.disconnect) {
-    try {
-      await activeWalletConnectRef.disconnect();
-    } catch {
-      // Ignore disconnect errors on stale sessions
-    }
-  }
-  activeWalletConnectRef = null;
   activeProviderRef = null;
 }
 
-function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
-  const bytes = new Uint8Array(clean.length / 2);
+function getSubtleCrypto(): { webCrypto: Crypto; subtle: SubtleCrypto } {
+  if (typeof globalThis === "undefined" || !globalThis.crypto) {
+    throw new Error("Web Crypto API is not available in this environment.");
+  }
+  if (!globalThis.crypto.subtle) {
+    throw new Error(
+      "Web Crypto subtle API is unavailable. Ensure the app is served over HTTPS or localhost."
+    );
+  }
+  return { webCrypto: globalThis.crypto, subtle: globalThis.crypto.subtle };
+}
+
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+  const clean = hex.trim().replace(/^0x/i, "");
+  if (
+    clean.length === 0 ||
+    clean.length % 2 !== 0 ||
+    !/^[0-9a-fA-F]+$/.test(clean)
+  ) {
+    throw new Error("Invalid hex string.");
+  }
+  const buffer = new ArrayBuffer(clean.length / 2);
+  const bytes = new Uint8Array(buffer);
   for (let i = 0; i < bytes.length; i += 1) {
     bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
@@ -276,8 +298,40 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const trimmed = base64.trim();
+  if (!trimmed) {
+    throw new Error("Invalid base64 string.");
+  }
+  const binary = atob(trimmed);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 function stripHexPrefix(hex: string): string {
   return hex.startsWith("0x") ? hex.slice(2) : hex;
+}
+
+function toBytes32Hex(hex: string): `0x${string}` {
+  const clean = stripHexPrefix(hex.trim()).toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error("Expected a 64-character hex string for bytes32 conversion.");
+  }
+  return `0x${clean}` as `0x${string}`;
 }
 
 function parseChainId(chainIdVal: unknown): number {
@@ -319,21 +373,31 @@ function isUnrecognizedChainError(err: unknown): boolean {
   );
 }
 
-function formatFriendlyWalletError(err: unknown): string {
+function formatFriendlyWalletError(
+  err: unknown,
+  context: "connection" | "transaction" = "connection"
+): string {
   const rpcErr = err as ProviderRpcError;
   const code = rpcErr?.code ?? rpcErr?.data?.originalError?.code;
   const raw = (rpcErr?.message ?? (err instanceof Error ? err.message : "")).trim();
 
   if (code === 4001 || raw.toLowerCase().includes("user rejected")) {
-    return "Connection request was cancelled in your wallet.";
+    return context === "transaction"
+      ? "Transaction request was cancelled in your wallet."
+      : "Connection request was cancelled in your wallet.";
   }
   if (code === -32002) {
     return "A wallet popup is already pending. Open your wallet extension to approve it.";
   }
   if (raw.toLowerCase().includes("not connected") || code === 4900) {
-    return "Wallet extension is locked or conflicting with another wallet. Unlock your wallet (or use Gasless Payouts / WalletConnect) and try again.";
+    return "Wallet extension is locked or conflicting with another wallet. Unlock your wallet (or use Gasless Shielded Payouts) and try again.";
   }
-  return raw || "Could not connect wallet. Ensure your Web3 wallet is unlocked.";
+  return (
+    raw ||
+    (context === "transaction"
+      ? "Wallet failed to submit the BNB Smart Chain Testnet transaction."
+      : "Could not connect wallet. Ensure your Web3 wallet is unlocked.")
+  );
 }
 
 async function generateFallbackShieldedKeyring(): Promise<ShieldedKeyring> {
@@ -406,6 +470,7 @@ export async function generateShieldedKeyring(): Promise<ShieldedKeyring> {
         nullifierKeyHex,
         discoveryKeyHex,
         encryptionKeyHex,
+        sdkKeyringJson: JSON.stringify(serialized),
         sdkBacked: true,
         createdAt: new Date().toISOString(),
       };
@@ -415,6 +480,316 @@ export async function generateShieldedKeyring(): Promise<ShieldedKeyring> {
   }
 
   return generateFallbackShieldedKeyring();
+}
+
+const KEYRING_BACKUP_SCHEMA = "egoshield.anomapay-keyring-backup.v1" as const;
+const KEYRING_BACKUP_KDF = "PBKDF2-SHA256" as const;
+const KEYRING_BACKUP_ITERATIONS = 120_000;
+
+/**
+ * Encrypts an AnomaPay ShieldedKeyring (including full `@anomaorg/anoma-app-sdk`
+ * `UserKeyringJson` when present) using PBKDF2-SHA256 (120,000 iterations, random
+ * 16-byte salt) + AES-256-GCM (random 12-byte IV) for portable encrypted backup.
+ */
+export async function exportEncryptedKeyringBackup(
+  keyring: ShieldedKeyring,
+  passphrase: string
+): Promise<EncryptedKeyringBackup> {
+  if (
+    !keyring ||
+    typeof keyring.payAddress !== "string" ||
+    keyring.payAddress.trim().length === 0
+  ) {
+    throw new Error("Cannot export an empty or invalid AnomaPay keyring.");
+  }
+
+  if (typeof passphrase !== "string" || passphrase.trim().length < 6) {
+    throw new Error(
+      "Backup passphrase must be at least 6 characters long."
+    );
+  }
+
+  const { webCrypto, subtle } = getSubtleCrypto();
+
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  webCrypto.getRandomValues(salt);
+
+  const iv = new Uint8Array(new ArrayBuffer(12));
+  webCrypto.getRandomValues(iv);
+
+  const passphraseBytes = new TextEncoder().encode(passphrase);
+  const keyMaterial = await subtle.importKey(
+    "raw",
+    passphraseBytes,
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+
+  const aesKey = await subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations: KEYRING_BACKUP_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"]
+  );
+
+  const plaintextBytes = new TextEncoder().encode(JSON.stringify(keyring));
+  const ciphertextBuffer = await subtle.encrypt(
+    { name: "AES-GCM", iv },
+    aesKey,
+    plaintextBytes
+  );
+
+  return {
+    schema: KEYRING_BACKUP_SCHEMA,
+    createdAt: new Date().toISOString(),
+    payAddress: keyring.payAddress,
+    kdf: KEYRING_BACKUP_KDF,
+    iterations: KEYRING_BACKUP_ITERATIONS,
+    saltHex: bytesToHex(salt),
+    ivHex: bytesToHex(iv),
+    ciphertextBase64: bytesToBase64(new Uint8Array(ciphertextBuffer)),
+    sdkBacked: Boolean(keyring.sdkBacked),
+  };
+}
+
+/**
+ * Decrypts and cryptographically verifies an `EncryptedKeyringBackup` JSON file
+ * produced by `exportEncryptedKeyringBackup`. When `sdkKeyringJson` is present on
+ * the client, re-imports it through `@anomaorg/anoma-app-sdk` to confirm the
+ * restored PayAddress matches the private key material cryptographically.
+ */
+export async function restoreEncryptedKeyringBackup(
+  rawJson: string,
+  passphrase: string
+): Promise<ShieldedKeyring> {
+  if (typeof rawJson !== "string" || rawJson.trim().length === 0) {
+    throw new Error(
+      "Backup file is empty. Upload or paste an encrypted EgoShield keyring backup JSON."
+    );
+  }
+
+  if (typeof passphrase !== "string" || passphrase.trim().length === 0) {
+    throw new Error("Enter your backup passphrase to decrypt this keyring.");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("Invalid JSON syntax in keyring backup file.");
+  }
+
+  if (!isPlainObject(parsed)) {
+    throw new Error("Invalid EgoShield encrypted keyring backup format.");
+  }
+
+  if (parsed.schema !== KEYRING_BACKUP_SCHEMA) {
+    throw new Error(
+      `Unsupported backup schema (expected "${KEYRING_BACKUP_SCHEMA}").`
+    );
+  }
+
+  if (parsed.kdf !== KEYRING_BACKUP_KDF) {
+    throw new Error(
+      `Unsupported key derivation function (expected "${KEYRING_BACKUP_KDF}").`
+    );
+  }
+
+  const iterations = parsed.iterations;
+  if (
+    typeof iterations !== "number" ||
+    !Number.isInteger(iterations) ||
+    iterations < 10_000 ||
+    iterations > 5_000_000
+  ) {
+    throw new Error("Invalid PBKDF2 iteration count in keyring backup.");
+  }
+
+  if (
+    typeof parsed.saltHex !== "string" ||
+    !/^[0-9a-fA-F]{32,}$/.test(parsed.saltHex) ||
+    parsed.saltHex.length % 2 !== 0
+  ) {
+    throw new Error("Invalid or missing saltHex in keyring backup.");
+  }
+
+  if (
+    typeof parsed.ivHex !== "string" ||
+    !/^[0-9a-fA-F]{24}$/.test(parsed.ivHex)
+  ) {
+    throw new Error("Invalid or missing 12-byte ivHex in keyring backup.");
+  }
+
+  if (
+    typeof parsed.ciphertextBase64 !== "string" ||
+    parsed.ciphertextBase64.trim().length === 0
+  ) {
+    throw new Error("Missing ciphertextBase64 in keyring backup.");
+  }
+
+  if (
+    typeof parsed.payAddress !== "string" ||
+    parsed.payAddress.trim().length === 0
+  ) {
+    throw new Error("Missing payAddress header in keyring backup.");
+  }
+
+  const backup: EncryptedKeyringBackup = {
+    schema: KEYRING_BACKUP_SCHEMA,
+    createdAt:
+      typeof parsed.createdAt === "string"
+        ? parsed.createdAt
+        : new Date().toISOString(),
+    payAddress: parsed.payAddress,
+    kdf: KEYRING_BACKUP_KDF,
+    iterations,
+    saltHex: parsed.saltHex,
+    ivHex: parsed.ivHex,
+    ciphertextBase64: parsed.ciphertextBase64,
+    sdkBacked: Boolean(parsed.sdkBacked),
+  };
+
+  let salt: Uint8Array<ArrayBuffer>;
+  let iv: Uint8Array<ArrayBuffer>;
+  let ciphertext: Uint8Array<ArrayBuffer>;
+  try {
+    salt = hexToBytes(backup.saltHex);
+    iv = hexToBytes(backup.ivHex);
+    ciphertext = base64ToBytes(backup.ciphertextBase64);
+  } catch {
+    throw new Error("Incorrect passphrase or corrupted backup file.");
+  }
+
+  const { subtle } = getSubtleCrypto();
+  const passphraseBytes = new TextEncoder().encode(passphrase);
+  const keyMaterial = await subtle.importKey(
+    "raw",
+    passphraseBytes,
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+
+  const aesKey = await subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations: backup.iterations,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"]
+  );
+
+  let plaintextBuffer: ArrayBuffer;
+  try {
+    plaintextBuffer = await subtle.decrypt(
+      { name: "AES-GCM", iv },
+      aesKey,
+      ciphertext
+    );
+  } catch {
+    throw new Error("Incorrect passphrase or corrupted backup file.");
+  }
+
+  let restoredRaw: unknown;
+  try {
+    const plaintextJson = new TextDecoder().decode(plaintextBuffer);
+    restoredRaw = JSON.parse(plaintextJson);
+  } catch {
+    throw new Error("Incorrect passphrase or corrupted backup file.");
+  }
+
+  if (
+    !isPlainObject(restoredRaw) ||
+    typeof restoredRaw.payAddress !== "string" ||
+    restoredRaw.payAddress.trim().length === 0 ||
+    typeof restoredRaw.authorityKeyHex !== "string" ||
+    restoredRaw.authorityKeyHex.length === 0 ||
+    typeof restoredRaw.nullifierKeyHex !== "string" ||
+    restoredRaw.nullifierKeyHex.length === 0 ||
+    typeof restoredRaw.discoveryKeyHex !== "string" ||
+    restoredRaw.discoveryKeyHex.length === 0 ||
+    typeof restoredRaw.encryptionKeyHex !== "string" ||
+    restoredRaw.encryptionKeyHex.length === 0
+  ) {
+    throw new Error("Incorrect passphrase or corrupted backup file.");
+  }
+
+  if (restoredRaw.payAddress !== backup.payAddress) {
+    throw new Error(
+      "Backup file integrity check failed: decrypted PayAddress does not match header."
+    );
+  }
+
+  if (!isValidPayAddress(restoredRaw.payAddress)) {
+    throw new Error("Restored keyring contains an invalid AnomaPay PayAddress.");
+  }
+
+  const restored: ShieldedKeyring = {
+    payAddress: restoredRaw.payAddress,
+    authorityKeyHex: restoredRaw.authorityKeyHex,
+    nullifierKeyHex: restoredRaw.nullifierKeyHex,
+    discoveryKeyHex: restoredRaw.discoveryKeyHex,
+    encryptionKeyHex: restoredRaw.encryptionKeyHex,
+    sdkKeyringJson:
+      typeof restoredRaw.sdkKeyringJson === "string"
+        ? restoredRaw.sdkKeyringJson
+        : undefined,
+    sdkBacked:
+      typeof restoredRaw.sdkBacked === "boolean"
+        ? restoredRaw.sdkBacked
+        : backup.sdkBacked,
+    createdAt:
+      typeof restoredRaw.createdAt === "string"
+        ? restoredRaw.createdAt
+        : backup.createdAt,
+  };
+
+  if (
+    typeof window !== "undefined" &&
+    typeof restored.sdkKeyringJson === "string" &&
+    restored.sdkKeyringJson.trim().length > 0
+  ) {
+    let parsedSdkKeyring: unknown;
+    try {
+      parsedSdkKeyring = JSON.parse(restored.sdkKeyringJson);
+    } catch {
+      throw new Error(
+        "Restored backup contains corrupted AnomaPay SDK keyring JSON."
+      );
+    }
+
+    const sdk = await import("@anomaorg/anoma-app-sdk");
+    let derivedPayAddress: string;
+    try {
+      const sdkKeyring = sdk.fromUserKeyringJson(
+        parsedSdkKeyring as import("@anomaorg/anoma-app-sdk").UserKeyringJson
+      );
+      derivedPayAddress = sdk.getPayAddressFromKeyring(sdkKeyring);
+    } catch {
+      throw new Error(
+        "AnomaPay SDK failed to reconstruct the restored keyring."
+      );
+    }
+
+    if (derivedPayAddress !== restored.payAddress) {
+      throw new Error(
+        "Cryptographic verification failed: restored AnomaPay SDK keyring does not match the claimed PayAddress."
+      );
+    }
+  }
+
+  return restored;
 }
 
 const BASE58_ALPHABET =
@@ -675,6 +1050,8 @@ export interface VerifiedAuditReceiptResult {
   payAddressValid: boolean;
   recomputedProofHash: string;
   claimedProofHash: string;
+  onChainNullifierUsed?: boolean;
+  onChainContractAddress?: string;
   receipt?: SettlementReceipt;
   error?: string;
 }
@@ -773,8 +1150,7 @@ export async function verifySelectiveDisclosureReceipt(
 
   const settlementMode =
     candidate.settlementMode === "relayer" ||
-    candidate.settlementMode === "wallet" ||
-    candidate.settlementMode === "demo"
+    candidate.settlementMode === "wallet"
       ? candidate.settlementMode
       : undefined;
 
@@ -787,7 +1163,16 @@ export async function verifySelectiveDisclosureReceipt(
         ? candidate.chainName
         : BSC_TESTNET_CONFIG.chainName,
     protocol: candidate.protocol as PrivacyProtocol,
+    contractAddress:
+      typeof candidate.contractAddress === "string"
+        ? candidate.contractAddress
+        : undefined,
     txHash: typeof candidate.txHash === "string" ? candidate.txHash : "",
+    blockNumber:
+      typeof candidate.blockNumber === "number" &&
+      Number.isFinite(candidate.blockNumber)
+        ? candidate.blockNumber
+        : undefined,
     isLiveTestnetTx: Boolean(candidate.isLiveTestnetTx),
     settlementMode,
     relayerAddress:
@@ -796,6 +1181,10 @@ export async function verifySelectiveDisclosureReceipt(
         : undefined,
     nullifierHash: candidate.nullifierHash,
     poolCommitment: candidate.poolCommitment,
+    contentRoot:
+      typeof candidate.contentRoot === "string"
+        ? candidate.contentRoot
+        : undefined,
     recipientPayAddress: candidate.recipientPayAddress,
     submissionIds,
     totalAmountUsd: candidate.totalAmountUsd,
@@ -826,6 +1215,69 @@ export async function verifySelectiveDisclosureReceipt(
   const payAddressValid = payAddressInspection.valid;
   const valid = proofHashMatches && payAddressValid;
 
+  let onChainNullifierUsed: boolean | undefined;
+  let onChainContractAddress: string | undefined;
+
+  if (
+    typeof window !== "undefined" &&
+    receipt.nullifierHash.trim().length > 0
+  ) {
+    try {
+      const chainRes = await fetch(
+        `/api/chain-state?nullifier=${encodeURIComponent(receipt.nullifierHash)}`,
+        { cache: "no-store" }
+      );
+      if (chainRes.ok) {
+        const chainData = (await chainRes.json()) as {
+          nullifierUsed?: boolean;
+          isNullifierUsed?: boolean;
+          onChainNullifierUsed?: boolean;
+          used?: boolean;
+          contractAddress?: string;
+          nullifierCheck?: {
+            used?: boolean;
+            isUsed?: boolean;
+            nullifierUsed?: boolean;
+          };
+          settlement?: {
+            settledAt?: number;
+          } | null;
+        };
+
+        if (typeof chainData.nullifierUsed === "boolean") {
+          onChainNullifierUsed = chainData.nullifierUsed;
+        } else if (typeof chainData.isNullifierUsed === "boolean") {
+          onChainNullifierUsed = chainData.isNullifierUsed;
+        } else if (typeof chainData.onChainNullifierUsed === "boolean") {
+          onChainNullifierUsed = chainData.onChainNullifierUsed;
+        } else if (typeof chainData.used === "boolean") {
+          onChainNullifierUsed = chainData.used;
+        } else if (typeof chainData.nullifierCheck?.used === "boolean") {
+          onChainNullifierUsed = chainData.nullifierCheck.used;
+        } else if (typeof chainData.nullifierCheck?.isUsed === "boolean") {
+          onChainNullifierUsed = chainData.nullifierCheck.isUsed;
+        } else if (
+          typeof chainData.nullifierCheck?.nullifierUsed === "boolean"
+        ) {
+          onChainNullifierUsed = chainData.nullifierCheck.nullifierUsed;
+        } else if (
+          chainData.settlement &&
+          typeof chainData.settlement.settledAt === "number"
+        ) {
+          onChainNullifierUsed = chainData.settlement.settledAt > 0;
+        }
+
+        onChainContractAddress =
+          typeof chainData.contractAddress === "string" &&
+          chainData.contractAddress.length > 0
+            ? chainData.contractAddress
+            : EGOSHIELD_POOL_ADDRESS;
+      }
+    } catch {
+      // On-chain lookup is best-effort if RPC/API is temporarily unavailable
+    }
+  }
+
   let error: string | undefined;
   if (!proofHashMatches && !payAddressValid) {
     error =
@@ -845,6 +1297,8 @@ export async function verifySelectiveDisclosureReceipt(
     payAddressValid,
     recomputedProofHash,
     claimedProofHash: receipt.selectiveDisclosureProof,
+    onChainNullifierUsed,
+    onChainContractAddress,
     receipt,
     error,
   };
@@ -946,7 +1400,7 @@ export interface ConnectedBscWallet {
   chainId: number;
   isCorrectChain: boolean;
   isInjected: boolean;
-  connectionType: "injected" | "walletconnect";
+  connectionType: "injected";
   balanceBnb: string;
   walletName: string;
   switchWarning?: string;
@@ -996,7 +1450,7 @@ export async function connectBscTestnetWallet(
 
   if (!provider) {
     throw new Error(
-      "No browser wallet detected. Use Gasless Shielded Payouts (no wallet needed), WalletConnect, or open in MetaMask / Trust Wallet mobile."
+      "No browser wallet detected. Use Gasless Shielded Payouts (no wallet needed), or open in MetaMask / Trust Wallet mobile."
     );
   }
 
@@ -1009,7 +1463,7 @@ export async function connectBscTestnetWallet(
       accounts = reqAccounts;
     }
   } catch (err: unknown) {
-    throw new Error(formatFriendlyWalletError(err));
+    throw new Error(formatFriendlyWalletError(err, "connection"));
   }
 
   if (accounts.length === 0) {
@@ -1017,7 +1471,6 @@ export async function connectBscTestnetWallet(
   }
 
   activeProviderRef = provider;
-  activeWalletConnectRef = null;
   const address = accounts[0];
 
   const switchResult = await switchToBscTestnet(provider);
@@ -1035,71 +1488,6 @@ export async function connectBscTestnetWallet(
   };
 }
 
-/**
- * Connects any mobile or desktop wallet via WalletConnect v2 (Reown) QR / deep-link modal
- * and switches to BNB Smart Chain Testnet (Chain ID 97).
- */
-export async function connectWalletConnect(): Promise<ConnectedBscWallet> {
-  if (typeof window === "undefined") {
-    throw new Error("WalletConnect is only available in the browser.");
-  }
-
-  const projectId = getWalletConnectProjectId();
-  if (!projectId) {
-    throw new Error(
-      "WalletConnect Project ID is not configured yet. Add NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID in Vercel (free from cloud.reown.com), or use Gasless Payouts / mobile deep links."
-    );
-  }
-
-  const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
-
-  const wcProvider = await EthereumProvider.init({
-    projectId,
-    optionalChains: [BSC_TESTNET_CONFIG.chainId, 56],
-    showQrModal: true,
-    rpcMap: {
-      [BSC_TESTNET_CONFIG.chainId]: BSC_TESTNET_CONFIG.rpcUrl,
-    },
-    metadata: {
-      name: "EgoShield",
-      description:
-        "Privacy-first POV robotics data marketplace on BNB Chain powered by AnomaPay & Nym.",
-      url: window.location.origin,
-      icons: [`${window.location.origin}/favicon.ico`],
-    },
-  });
-
-  try {
-    await wcProvider.connect();
-  } catch (err: unknown) {
-    throw new Error(formatFriendlyWalletError(err));
-  }
-
-  const accounts = wcProvider.accounts;
-  if (!accounts || accounts.length === 0) {
-    throw new Error("WalletConnect session did not return an account.");
-  }
-
-  const eipProvider = wcProvider as unknown as Eip1193Provider;
-  activeProviderRef = eipProvider;
-  activeWalletConnectRef = eipProvider;
-
-  const address = accounts[0];
-  const switchResult = await switchToBscTestnet(eipProvider);
-  const balanceBnb = await readWalletBalance(address, eipProvider);
-
-  return {
-    address,
-    chainId: switchResult.chainId,
-    isCorrectChain: switchResult.switched,
-    isInjected: true,
-    connectionType: "walletconnect",
-    balanceBnb,
-    walletName: "WalletConnect",
-    switchWarning: switchResult.switched ? undefined : switchResult.error,
-  };
-}
-
 export interface ShieldedSettlementParams {
   submissions: SubmissionRecord[];
   recipientPayAddress: string;
@@ -1109,11 +1497,13 @@ export interface ShieldedSettlementParams {
 }
 
 /**
- * Executes a shielded batch settlement on BNB Smart Chain Testnet:
- * 1. When `useLiveWallet` is enabled with a connected wallet, broadcasts via that wallet (Chain 97).
- * 2. Otherwise (Gasless / Mobile-First default), attempts `/api/relayer-settle` so even walletless
- *    mobile users get a real BSC Testnet commitment tx on BscScan; falls back cleanly to demo mode
- *    if the server relayer key is not configured yet.
+ * Executes a real on-chain shielded batch settlement via `EgoShieldPool.settleShieldedBatch(...)`
+ * on BNB Smart Chain Testnet (Chain ID 97):
+ * 1. When `useLiveWallet` is enabled with a connected injected wallet, encodes the contract call
+ *    and broadcasts directly from the user's wallet on Chain 97.
+ * 2. Otherwise (Gasless / Mobile-First default), submits to `POST /api/relayer-settle` which
+ *    executes `EgoShieldPool.settleShieldedBatch(...)` on-chain with zero gas required from the user.
+ * Never fabricates simulated or mock transactions — throws a clear Error if on-chain settlement fails.
  */
 export async function executeShieldedSettlement(
   params: ShieldedSettlementParams
@@ -1125,6 +1515,13 @@ export async function executeShieldedSettlement(
     useLiveWallet,
     connectedAddress,
   } = params;
+
+  if (!Array.isArray(submissions) || submissions.length === 0) {
+    throw new Error("Select at least one verified POV submission to settle.");
+  }
+  if (submissions.length > 65_535) {
+    throw new Error("Batch size exceeds the maximum of 65,535 clips per settlement.");
+  }
 
   const normalizedRecipient = recipientPayAddress.trim();
   if (!isValidPayAddress(normalizedRecipient)) {
@@ -1142,6 +1539,11 @@ export async function executeShieldedSettlement(
   const totalAmountBnb = Number(
     submissions.reduce((sum, s) => sum + s.payoutBnbEstimate, 0).toFixed(6)
   );
+
+  const sortedContentCommitments = submissions
+    .map((s) => s.contentCommitmentSha256)
+    .sort();
+  const contentRoot = await sha256Hex(JSON.stringify(sortedContentCommitments));
 
   const nullifierHash = await sha256Hex(
     JSON.stringify({
@@ -1177,66 +1579,118 @@ export async function executeShieldedSettlement(
     })
   );
 
-  let txHash = `0x${await sha256Hex(`simulated-bsc-tx:${poolCommitment}:${nullifierHash}`)}`;
-  let isLiveTestnetTx = false;
-  let settlementMode: "relayer" | "wallet" | "demo" = "demo";
-  let relayerAddress: string | undefined;
+  const poolCommitmentBytes32 = toBytes32Hex(poolCommitment);
+  const nullifierBytes32 = toBytes32Hex(nullifierHash);
+  const contentRootBytes32 = toBytes32Hex(contentRoot);
 
   const provider = getFallbackEthereumProvider();
 
   if (useLiveWallet && connectedAddress && provider) {
-    try {
-      const switched = await switchToBscTestnet(provider);
-      if (switched.switched) {
-        const liveHash = await provider.request({
-          method: "eth_sendTransaction",
-          params: [
-            {
-              from: connectedAddress,
-              to: connectedAddress,
-              value: "0x0",
-              data: `0x${poolCommitment}`,
-            },
-          ],
-        });
-        if (typeof liveHash === "string" && liveHash.startsWith("0x")) {
-          txHash = liveHash;
-          isLiveTestnetTx = true;
-          settlementMode = "wallet";
-        }
-      }
-    } catch {
-      isLiveTestnetTx = false;
+    const switched = await switchToBscTestnet(provider);
+    if (!switched.switched) {
+      throw new Error(
+        switched.error ||
+          "Please switch your wallet to BNB Smart Chain Testnet (Chain ID 97) before settling on-chain."
+      );
     }
-  } else {
-    // Gasless / Walletless path: try live BSC Testnet Relayer API first
+
+    const data = encodeFunctionData({
+      abi: EGOSHIELD_POOL_ABI,
+      functionName: "settleShieldedBatch",
+      args: [
+        poolCommitmentBytes32,
+        nullifierBytes32,
+        contentRootBytes32,
+        submissions.length,
+      ],
+    });
+
+    let liveHash: unknown;
     try {
-      const res = await fetch("/api/relayer-settle", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          poolCommitment,
-          nullifierHash,
-          recipientPayAddress: normalizedRecipient,
-          submissionIds,
-        }),
+      liveHash = await provider.request({
+        method: "eth_sendTransaction",
+        params: [
+          {
+            from: connectedAddress,
+            to: EGOSHIELD_POOL_ADDRESS,
+            value: "0x0",
+            data,
+          },
+        ],
       });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          ok?: boolean;
-          txHash?: string;
-          relayerAddress?: string;
-        };
-        if (data.ok && typeof data.txHash === "string" && data.txHash.startsWith("0x")) {
-          txHash = data.txHash;
-          isLiveTestnetTx = true;
-          settlementMode = "relayer";
-          relayerAddress = data.relayerAddress;
-        }
-      }
-    } catch {
-      // Relayer unreachable or unconfigured: stay cleanly in demo fallback
+    } catch (err: unknown) {
+      throw new Error(formatFriendlyWalletError(err, "transaction"));
     }
+
+    if (typeof liveHash !== "string" || !liveHash.startsWith("0x")) {
+      throw new Error(
+        "Wallet did not return a valid BNB Smart Chain Testnet transaction hash."
+      );
+    }
+
+    return {
+      id: `rcpt_${randomHex(8)}`,
+      settledAt,
+      chainId: BSC_TESTNET_CONFIG.chainId,
+      chainName: BSC_TESTNET_CONFIG.chainName,
+      protocol,
+      contractAddress: EGOSHIELD_POOL_ADDRESS,
+      txHash: liveHash,
+      isLiveTestnetTx: true,
+      settlementMode: "wallet",
+      nullifierHash,
+      poolCommitment,
+      contentRoot,
+      recipientPayAddress: normalizedRecipient,
+      submissionIds,
+      totalAmountUsd,
+      totalAmountBnb,
+      selectiveDisclosureProof,
+    };
+  }
+
+  let res: Response;
+  try {
+    res = await fetch("/api/relayer-settle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        poolCommitment,
+        nullifierHash,
+        contentRoot,
+        clipCount: submissions.length,
+        recipientPayAddress: normalizedRecipient,
+        submissionIds,
+      }),
+    });
+  } catch (err: unknown) {
+    throw new Error(
+      err instanceof Error
+        ? `Could not reach gasless BSC Testnet relayer: ${err.message}`
+        : "Could not reach gasless BSC Testnet relayer."
+    );
+  }
+
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    txHash?: string;
+    blockNumber?: number;
+    contractAddress?: string;
+    relayerAddress?: string;
+    error?: string;
+  };
+
+  if (!res.ok || !data.ok) {
+    throw new Error(
+      data.error ||
+        "Gasless BSC Testnet relayer could not settle transaction."
+    );
+  }
+
+  if (typeof data.txHash !== "string" || !data.txHash.startsWith("0x")) {
+    throw new Error(
+      "Gasless BSC Testnet relayer returned an invalid transaction hash."
+    );
   }
 
   return {
@@ -1245,12 +1699,18 @@ export async function executeShieldedSettlement(
     chainId: BSC_TESTNET_CONFIG.chainId,
     chainName: BSC_TESTNET_CONFIG.chainName,
     protocol,
-    txHash,
-    isLiveTestnetTx,
-    settlementMode,
-    relayerAddress,
+    contractAddress: data.contractAddress || EGOSHIELD_POOL_ADDRESS,
+    txHash: data.txHash,
+    blockNumber:
+      typeof data.blockNumber === "number" && Number.isFinite(data.blockNumber)
+        ? data.blockNumber
+        : undefined,
+    isLiveTestnetTx: true,
+    settlementMode: "relayer",
+    relayerAddress: data.relayerAddress,
     nullifierHash,
     poolCommitment,
+    contentRoot,
     recipientPayAddress: normalizedRecipient,
     submissionIds,
     totalAmountUsd,
