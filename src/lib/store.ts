@@ -1,21 +1,35 @@
+import {
+  EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES,
+  EGOSHIELD_POOL_ADDRESS,
+  EGOSHIELD_POOL_CHAIN_ID,
+  EGOSHIELD_POOL_DEPLOY_TX,
+} from "@/lib/egoshield-contract";
+import { randomHex } from "@/lib/crypto";
 import type {
   BackendStorageMode,
+  OnChainPoolStats,
+  OnChainSettlementEntry,
   PovTask,
   PrivacyProtocol,
   SettlementReceipt,
   ShieldedKeyring,
   SubmissionRecord,
 } from "@/types/egoshield";
-import { randomHex } from "@/lib/crypto";
 
 export const BNB_USD_RATE = 620;
 
 const STORAGE_KEYS = {
-  tasks: "egoshield_tasks_v1",
+  tasks: "egoshield_tasks_v2",
   submissions: "egoshield_submissions_v1",
   keyring: "egoshield_keyring_v1",
   receipts: "egoshield_receipts_v1",
 } as const;
+
+const LEGACY_MOCK_TASK_IDS: ReadonlySet<string> = new Set([
+  "task_groceries_03",
+  "task_cables_05",
+  "task_coffee_06",
+]);
 
 export const DEFAULT_TASKS: PovTask[] = [
   {
@@ -27,7 +41,7 @@ export const DEFAULT_TASKS: PovTask[] = [
     minDurationSec: 30,
     maxDurationSec: 300,
     targetMinutes: 120,
-    completedMinutes: 46,
+    completedMinutes: 0,
     description:
       "Record chest- or head-mounted egocentric footage of picking, smoothing, and folding everyday garments (t-shirts, towels, and socks) on a flat surface for bimanual deformable-object manipulation training.",
     framingGuidelines: [
@@ -37,7 +51,9 @@ export const DEFAULT_TASKS: PovTask[] = [
     ],
     privacyProtocol: "Nym + AnomaPay",
     escrowCommitment:
-      "0x7f4c9a1e3b28d6f052c4a8e91d3b70f4a6c2e8d19b5f3a7c0e4d8b2a6f1c9e30",
+      EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES["task_laundry_01"].commitment,
+    escrowTxHash:
+      EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES["task_laundry_01"].escrowTxHash,
     createdAt: "2026-03-10T14:00:00.000Z",
   },
   {
@@ -49,7 +65,7 @@ export const DEFAULT_TASKS: PovTask[] = [
     minDurationSec: 30,
     maxDurationSec: 240,
     targetMinutes: 90,
-    completedMinutes: 31,
+    completedMinutes: 0,
     description:
       "Capture first-person hand trajectories while rinsing plates, applying soap, scrubbing utensils, and placing clean dishes into a drying rack for wet-grasp robotics datasets.",
     framingGuidelines: [
@@ -59,30 +75,10 @@ export const DEFAULT_TASKS: PovTask[] = [
     ],
     privacyProtocol: "Nym + AnomaPay",
     escrowCommitment:
-      "0x2d8a4f6c91e3b507a1c8d4e2f90b3a6c5d7e1f4a8b2c6d9e0f3a5b7c1d4e8f21",
+      EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES["task_dishwashing_02"].commitment,
+    escrowTxHash:
+      EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES["task_dishwashing_02"].escrowTxHash,
     createdAt: "2026-03-11T09:30:00.000Z",
-  },
-  {
-    id: "task_groceries_03",
-    title: "Kitchen Counter Grocery Unpacking",
-    category: "Kitchen",
-    labAlias: "Confidential Lab #02",
-    ratePerMinUsd: 0.5,
-    minDurationSec: 30,
-    maxDurationSec: 300,
-    targetMinutes: 150,
-    completedMinutes: 82,
-    description:
-      "Unpack mixed grocery bags onto a kitchen counter, sorting produce, cartons, and pantry items into tidy clusters to train generalist pick-and-place vision-language-action policies.",
-    framingGuidelines: [
-      "Position bags on one side of the counter and clear sorting space beside them.",
-      "Turn receipts or address labels face-down before starting capture.",
-      "Use natural grasping motions—no need to slow down artificially.",
-    ],
-    privacyProtocol: "Nym + AnomaPay",
-    escrowCommitment:
-      "0x9e1b3d5f7a2c4e608b1d3f5a7c9e204b6d8f1a3c5e709b2d4f6a8c0e2b4d6f82",
-    createdAt: "2026-03-12T11:15:00.000Z",
   },
   {
     id: "task_workbench_04",
@@ -93,7 +89,7 @@ export const DEFAULT_TASKS: PovTask[] = [
     minDurationSec: 45,
     maxDurationSec: 300,
     targetMinutes: 80,
-    completedMinutes: 24,
+    completedMinutes: 0,
     description:
       "Demonstrate fine-motor tool manipulation: fastening bolts with a hex key or screwdriver, organizing hardware trays, and aligning brackets on a home workbench.",
     framingGuidelines: [
@@ -103,52 +99,10 @@ export const DEFAULT_TASKS: PovTask[] = [
     ],
     privacyProtocol: "Nym + AnomaPay",
     escrowCommitment:
-      "0x4a6c8e0f2b4d6a8c0e2f4b6d8a0c2e4f6b8d0a2c4e6f8b0d2a4c6e8f0b2d4a63",
+      EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES["task_workbench_04"].commitment,
+    escrowTxHash:
+      EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES["task_workbench_04"].escrowTxHash,
     createdAt: "2026-03-13T16:45:00.000Z",
-  },
-  {
-    id: "task_cables_05",
-    title: "Desk Cable & Drawer Organizing",
-    category: "Organizing",
-    labAlias: "Confidential Lab #07",
-    ratePerMinUsd: 0.45,
-    minDurationSec: 30,
-    maxDurationSec: 240,
-    targetMinutes: 100,
-    completedMinutes: 58,
-    description:
-      "Coil charging cables, secure velcro ties, and sort pens, adapters, and notebooks into desk drawer compartments for deformable-wire and clutter-clearing benchmarks.",
-    framingGuidelines: [
-      "Keep monitor screens turned off or out of frame to protect desktop privacy.",
-      "Show full cable coiling loops and drawer opening/closing motions.",
-      "Maintain clear top-down visibility of drawer dividers.",
-    ],
-    privacyProtocol: "Nym + AnomaPay",
-    escrowCommitment:
-      "0x5c7e9a1b3d5f7092b4d6f8a0c2e4f6a8b0c2d4e6f8a0b2c4d6e8f0a2b4c6d8e4",
-    createdAt: "2026-03-14T13:20:00.000Z",
-  },
-  {
-    id: "task_coffee_06",
-    title: "Coffee & Breakfast Prep",
-    category: "Kitchen",
-    labAlias: "Confidential Lab #05",
-    ratePerMinUsd: 0.65,
-    minDurationSec: 30,
-    maxDurationSec: 300,
-    targetMinutes: 110,
-    completedMinutes: 41,
-    description:
-      "Record everyday morning kitchen workflows—scooping grounds, pouring water or milk, operating a kettle or coffee maker, and plating toast for multi-step domestic manipulation.",
-    framingGuidelines: [
-      "Keep pouring spouts, mug rims, and utensil grips clearly centered.",
-      "Avoid reflective kettle surfaces pointing directly at your face.",
-      "Complete at least two sequential steps (e.g., brew + pour + stir).",
-    ],
-    privacyProtocol: "Nym + AnomaPay",
-    escrowCommitment:
-      "0x1b3d5f7a9c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b9d1f3a5c7e9b05",
-    createdAt: "2026-03-15T08:10:00.000Z",
   },
 ];
 
@@ -178,19 +132,43 @@ function writeStorage<T>(key: string, value: T): void {
   }
 }
 
-function normalizePrivacyProtocol(_protocol: unknown): PrivacyProtocol {
+function normalizePrivacyProtocol(protocol: unknown): PrivacyProtocol {
+  if (protocol === "AnomaPay Shielded" || protocol === "Nym + AnomaPay") {
+    return protocol;
+  }
   return "Nym + AnomaPay";
+}
+
+function alignTaskWithGenesis(task: PovTask): PovTask {
+  const genesis = EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES[task.id];
+  return {
+    ...task,
+    privacyProtocol: normalizePrivacyProtocol(task.privacyProtocol),
+    ...(genesis
+      ? {
+          escrowCommitment: genesis.commitment,
+          escrowTxHash: genesis.escrowTxHash,
+        }
+      : {}),
+  };
 }
 
 export function loadTasks(): PovTask[] {
   const stored = readStorage<PovTask[] | null>(STORAGE_KEYS.tasks, null);
   if (!stored || !Array.isArray(stored) || stored.length === 0) {
-    return [...DEFAULT_TASKS];
+    return DEFAULT_TASKS.map((task) => ({ ...task }));
   }
-  return stored.map((task) => ({
-    ...task,
-    privacyProtocol: normalizePrivacyProtocol(task.privacyProtocol),
-  }));
+
+  const cleaned = stored
+    .filter((task) => !LEGACY_MOCK_TASK_IDS.has(task.id))
+    .map(alignTaskWithGenesis);
+
+  const existingIds = new Set(cleaned.map((task) => task.id));
+  const missingDefaults = DEFAULT_TASKS.filter(
+    (def) => !existingIds.has(def.id)
+  ).map((task) => ({ ...task }));
+
+  return [...cleaned, ...missingDefaults];
 }
 
 export function saveCustomTask(
@@ -201,6 +179,7 @@ export function saveCustomTask(
 ): PovTask {
   const newTask: PovTask = {
     ...task,
+    privacyProtocol: normalizePrivacyProtocol(task.privacyProtocol),
     id: `task_${randomHex(6)}`,
     completedMinutes: 0,
     escrowCommitment: `0x${randomHex(32)}`,
@@ -224,21 +203,26 @@ export function loadSubmissions(): SubmissionRecord[] {
 
 export function addSubmission(sub: SubmissionRecord): SubmissionRecord[] {
   const existing = loadSubmissions();
-  const updated = [sub, ...existing];
+  const alreadyExists = existing.some((item) => item.id === sub.id);
+  const updated = alreadyExists
+    ? existing.map((item) => (item.id === sub.id ? sub : item))
+    : [sub, ...existing];
   writeStorage(STORAGE_KEYS.submissions, updated);
 
-  // Also reflect recorded duration in the matching task's completedMinutes
-  const tasks = loadTasks();
-  const taskIndex = tasks.findIndex((t) => t.id === sub.taskId);
-  if (taskIndex !== -1) {
-    const addedMin = Number((sub.durationSec / 60).toFixed(2));
-    tasks[taskIndex] = {
-      ...tasks[taskIndex],
-      completedMinutes: Number(
-        (tasks[taskIndex].completedMinutes + addedMin).toFixed(2)
-      ),
-    };
-    writeStorage(STORAGE_KEYS.tasks, tasks);
+  // Reflect recorded duration in the matching task's completedMinutes
+  if (!alreadyExists) {
+    const tasks = loadTasks();
+    const taskIndex = tasks.findIndex((t) => t.id === sub.taskId);
+    if (taskIndex !== -1) {
+      const addedMin = sub.durationSec / 60;
+      tasks[taskIndex] = {
+        ...tasks[taskIndex],
+        completedMinutes: Number(
+          (tasks[taskIndex].completedMinutes + addedMin).toFixed(1)
+        ),
+      };
+      writeStorage(STORAGE_KEYS.tasks, tasks);
+    }
   }
 
   return updated;
@@ -282,8 +266,14 @@ export function loadReceipts(): SettlementReceipt[] {
 }
 
 export function addReceipt(receipt: SettlementReceipt): SettlementReceipt[] {
-  const existing = loadReceipts();
-  const updated = [receipt, ...existing];
+  const normalized: SettlementReceipt = {
+    ...receipt,
+    protocol: normalizePrivacyProtocol(receipt.protocol),
+  };
+  const existing = loadReceipts().filter((item) => item.id !== normalized.id);
+  const updated = [normalized, ...existing].sort(
+    (a, b) => Date.parse(b.settledAt) - Date.parse(a.settledAt)
+  );
   writeStorage(STORAGE_KEYS.receipts, updated);
   return updated;
 }
@@ -305,6 +295,28 @@ function mergeSubmissions(
   }
   return Array.from(byId.values()).sort(
     (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+  );
+}
+
+function mergeReceipts(
+  serverReceipts: SettlementReceipt[],
+  localReceipts: SettlementReceipt[]
+): SettlementReceipt[] {
+  const byId = new Map<string, SettlementReceipt>();
+  for (const receipt of localReceipts) {
+    byId.set(receipt.id, {
+      ...receipt,
+      protocol: normalizePrivacyProtocol(receipt.protocol),
+    });
+  }
+  for (const receipt of serverReceipts) {
+    byId.set(receipt.id, {
+      ...receipt,
+      protocol: normalizePrivacyProtocol(receipt.protocol),
+    });
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(b.settledAt) - Date.parse(a.settledAt)
   );
 }
 
@@ -331,15 +343,17 @@ export async function fetchTasksFromBackend(): Promise<{
       ? payload.storageMode
       : "local_fallback";
 
-    const serverTasks = (payload.tasks as PovTask[]).map((task) => ({
-      ...task,
-      privacyProtocol: normalizePrivacyProtocol(task.privacyProtocol),
-    }));
+    const serverTasks = (payload.tasks as PovTask[])
+      .filter((task) => !LEGACY_MOCK_TASK_IDS.has(task.id))
+      .map(alignTaskWithGenesis);
 
     const serverIds = new Set(serverTasks.map((t) => t.id));
     const defaultIds = new Set(DEFAULT_TASKS.map((t) => t.id));
     const localOnlyCustom = loadTasks().filter(
-      (t) => !serverIds.has(t.id) && !defaultIds.has(t.id)
+      (t) =>
+        !serverIds.has(t.id) &&
+        !defaultIds.has(t.id) &&
+        !LEGACY_MOCK_TASK_IDS.has(t.id)
     );
 
     const merged = [...localOnlyCustom, ...serverTasks];
@@ -380,10 +394,7 @@ export async function createTaskOnBackend(
       throw new Error("Malformed task response from backend.");
     }
 
-    const createdTask: PovTask = {
-      ...payload.task,
-      privacyProtocol: normalizePrivacyProtocol(payload.task.privacyProtocol),
-    };
+    const createdTask = alignTaskWithGenesis(payload.task);
     const storageMode: BackendStorageMode = isBackendStorageMode(
       payload.storageMode
     )
@@ -533,11 +544,11 @@ export async function submitRecordToBackend(
       const tasks = loadTasks();
       const taskIndex = tasks.findIndex((t) => t.id === sub.taskId);
       if (taskIndex !== -1) {
-        const addedMin = Number((sub.durationSec / 60).toFixed(2));
+        const addedMin = sub.durationSec / 60;
         tasks[taskIndex] = {
           ...tasks[taskIndex],
           completedMinutes: Number(
-            (tasks[taskIndex].completedMinutes + addedMin).toFixed(2)
+            (tasks[taskIndex].completedMinutes + addedMin).toFixed(1)
           ),
         };
         writeStorage(STORAGE_KEYS.tasks, tasks);
@@ -598,5 +609,161 @@ export async function syncSettledSubmissionsToBackend(
     return merged;
   } catch {
     return localUpdated;
+  }
+}
+
+export async function fetchReceiptsFromBackend(): Promise<{
+  receipts: SettlementReceipt[];
+  storageMode: BackendStorageMode;
+}> {
+  try {
+    const response = await fetch("/api/receipts", { cache: "no-store" });
+    if (!response.ok) {
+      throw new Error(
+        `GET /api/receipts failed with status ${response.status}`
+      );
+    }
+    const payload = (await response.json()) as {
+      receipts?: unknown;
+      storageMode?: unknown;
+    };
+    if (!Array.isArray(payload.receipts)) {
+      throw new Error("Malformed receipts payload from backend.");
+    }
+
+    const storageMode: BackendStorageMode = isBackendStorageMode(
+      payload.storageMode
+    )
+      ? payload.storageMode
+      : "local_fallback";
+
+    const merged = mergeReceipts(
+      payload.receipts as SettlementReceipt[],
+      loadReceipts()
+    );
+    writeStorage(STORAGE_KEYS.receipts, merged);
+    return { receipts: merged, storageMode };
+  } catch {
+    return { receipts: loadReceipts(), storageMode: "local_fallback" };
+  }
+}
+
+export async function saveReceiptToBackend(
+  receipt: SettlementReceipt
+): Promise<SettlementReceipt[]> {
+  const localUpdated = addReceipt(receipt);
+
+  try {
+    const response = await fetch("/api/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(receipt),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `POST /api/receipts failed with status ${response.status}`
+      );
+    }
+
+    const payload = (await response.json()) as { receipts?: unknown };
+    if (!Array.isArray(payload.receipts)) {
+      throw new Error("Malformed receipts response from backend.");
+    }
+
+    const merged = mergeReceipts(
+      payload.receipts as SettlementReceipt[],
+      localUpdated
+    );
+    writeStorage(STORAGE_KEYS.receipts, merged);
+    return merged;
+  } catch {
+    return localUpdated;
+  }
+}
+
+export async function fetchOnChainPoolStats(): Promise<OnChainPoolStats> {
+  try {
+    const response = await fetch("/api/chain-state", { cache: "no-store" });
+    if (!response.ok) {
+      throw new Error(
+        `GET /api/chain-state failed with status ${response.status}`
+      );
+    }
+    const payload = (await response.json()) as OnChainPoolStats;
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      typeof payload.contractAddress !== "string"
+    ) {
+      throw new Error("Malformed chain-state payload.");
+    }
+    return payload;
+  } catch {
+    return {
+      contractAddress: EGOSHIELD_POOL_ADDRESS,
+      deployTxHash: EGOSHIELD_POOL_DEPLOY_TX,
+      chainId: EGOSHIELD_POOL_CHAIN_ID,
+      chainName: "BNB Smart Chain Testnet",
+      totalBounties: 0,
+      totalSettlements: 0,
+      totalSettledClips: 0,
+      recentSettlements: [],
+      fetchedAt: new Date().toISOString(),
+      rpcHealthy: false,
+    };
+  }
+}
+
+export async function verifyNullifierOnChain(
+  nullifierHash: string
+): Promise<{
+  used: boolean;
+  contractAddress: string;
+  settlement?: OnChainSettlementEntry | null;
+  rpcHealthy: boolean;
+}> {
+  const trimmed = nullifierHash.trim();
+  if (!trimmed) {
+    return {
+      used: false,
+      contractAddress: EGOSHIELD_POOL_ADDRESS,
+      settlement: null,
+      rpcHealthy: false,
+    };
+  }
+
+  try {
+    const response = await fetch(
+      `/api/chain-state?nullifier=${encodeURIComponent(trimmed)}`,
+      { cache: "no-store" }
+    );
+    if (!response.ok) {
+      throw new Error(
+        `GET /api/chain-state?nullifier failed with status ${response.status}`
+      );
+    }
+    const payload = (await response.json()) as {
+      used?: unknown;
+      contractAddress?: unknown;
+      settlement?: OnChainSettlementEntry | null;
+      rpcHealthy?: unknown;
+    };
+
+    return {
+      used: Boolean(payload.used),
+      contractAddress:
+        typeof payload.contractAddress === "string"
+          ? payload.contractAddress
+          : EGOSHIELD_POOL_ADDRESS,
+      settlement: payload.settlement ?? null,
+      rpcHealthy: Boolean(payload.rpcHealthy),
+    };
+  } catch {
+    return {
+      used: false,
+      contractAddress: EGOSHIELD_POOL_ADDRESS,
+      settlement: null,
+      rpcHealthy: false,
+    };
   }
 }

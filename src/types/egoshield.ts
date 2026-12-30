@@ -15,7 +15,8 @@ export interface PovTask {
   description: string;
   framingGuidelines: string[];
   privacyProtocol: PrivacyProtocol;
-  escrowCommitment: string; // Simulated/on-chain commitment hash
+  escrowCommitment: string; // Real keccak256 on-chain commitment hash
+  escrowTxHash?: string; // Real BSC Testnet registerBountyCommitment tx hash
   createdAt: string;
 }
 
@@ -47,6 +48,17 @@ export interface QaMetrics {
   notes: string;
 }
 
+export interface NymRoutingProof {
+  mixnetAddress: string;
+  gatewayId?: string;
+  packetSent: boolean;
+  sphinxEchoVerified?: boolean;
+  hops?: number;
+  latencyMs: number;
+  isLiveMixnet: boolean;
+  zeroIpStored?: boolean;
+}
+
 export interface SubmissionRecord {
   id: string;
   taskId: string;
@@ -69,12 +81,7 @@ export interface SubmissionRecord {
   aiVerification?: AiVerificationResult;
   status: "pending_payout" | "settled_privately";
   settlementReceiptId?: string;
-  nymRouting?: {
-    mixnetAddress: string;
-    packetSent: boolean;
-    latencyMs: number;
-    isLiveMixnet: boolean;
-  };
+  nymRouting?: NymRoutingProof;
 }
 
 export interface ShieldedKeyring {
@@ -83,8 +90,21 @@ export interface ShieldedKeyring {
   nullifierKeyHex: string;
   discoveryKeyHex: string;
   encryptionKeyHex: string;
+  sdkKeyringJson?: string; // Serialized @anomaorg/anoma-app-sdk UserKeyringJson for backup/restore
   sdkBacked?: boolean;
   createdAt: string;
+}
+
+export interface EncryptedKeyringBackup {
+  schema: "egoshield.anomapay-keyring-backup.v1";
+  createdAt: string;
+  payAddress: string;
+  kdf: "PBKDF2-SHA256";
+  iterations: number;
+  saltHex: string;
+  ivHex: string;
+  ciphertextBase64: string;
+  sdkBacked: boolean;
 }
 
 export interface SettlementReceipt {
@@ -93,15 +113,40 @@ export interface SettlementReceipt {
   chainId: number;
   chainName: string;
   protocol: PrivacyProtocol;
+  contractAddress?: string;
   txHash: string;
+  blockNumber?: number;
   isLiveTestnetTx: boolean;
-  settlementMode?: "relayer" | "wallet" | "demo";
+  settlementMode?: "relayer" | "wallet";
   relayerAddress?: string;
   nullifierHash: string;
   poolCommitment: string;
+  contentRoot?: string;
   recipientPayAddress: string;
   submissionIds: string[];
   totalAmountUsd: number;
   totalAmountBnb: number;
   selectiveDisclosureProof: string; // JSON-serializable proof hash for tax/audit
+}
+
+export interface OnChainSettlementEntry {
+  nullifierHash: string;
+  poolCommitment: string;
+  contentRoot: string;
+  clipCount: number;
+  settledAt: number;
+  submitter: string;
+}
+
+export interface OnChainPoolStats {
+  contractAddress: string;
+  deployTxHash: string;
+  chainId: number;
+  chainName: string;
+  totalBounties: number;
+  totalSettlements: number;
+  totalSettledClips: number;
+  recentSettlements: OnChainSettlementEntry[];
+  fetchedAt: string;
+  rpcHealthy: boolean;
 }

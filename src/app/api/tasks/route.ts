@@ -1,4 +1,20 @@
+import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
+import {
+  createPublicClient,
+  createWalletClient,
+  fallback,
+  http,
+  keccak256,
+  toBytes,
+  type Hex,
+} from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { bscTestnet } from "viem/chains";
+import {
+  EGOSHIELD_POOL_ABI,
+  EGOSHIELD_POOL_ADDRESS,
+} from "@/lib/egoshield-contract";
 import {
   createServerTask,
   getStorageMode,
@@ -12,6 +28,12 @@ import type {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const PRIMARY_BSC_TESTNET_RPC =
+  process.env.BSC_TESTNET_RPC_URL?.trim() ||
+  "https://data-seed-prebsc-1-s1.bnbchain.org:8545";
+
+const FALLBACK_BSC_TESTNET_RPC = "https://bsc-testnet-rpc.publicnode.com";
 
 const VALID_CATEGORIES: ReadonlySet<TaskCategory> = new Set([
   "Kitchen",
@@ -30,6 +52,24 @@ type CreateTaskPayload = Omit<
   PovTask,
   "id" | "completedMinutes" | "escrowCommitment" | "createdAt"
 >;
+
+function getRelayerPrivateKey(): Hex | null {
+  const raw = process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY?.trim();
+  if (!raw) return null;
+  const normalized = raw.startsWith("0x") ? raw : `0x${raw}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(normalized)) {
+    return null;
+  }
+  return normalized as Hex;
+}
+
+function createBscTransport(timeoutMs: number) {
+  const transports = [http(PRIMARY_BSC_TESTNET_RPC, { timeout: timeoutMs })];
+  if (PRIMARY_BSC_TESTNET_RPC !== FALLBACK_BSC_TESTNET_RPC) {
+    transports.push(http(FALLBACK_BSC_TESTNET_RPC, { timeout: timeoutMs }));
+  }
+  return fallback(transports);
+}
 
 function parseCreateTaskBody(
   raw: unknown
@@ -193,7 +233,73 @@ export async function POST(request: Request) {
   }
 
   try {
-    const task = await createServerTask(parsed.data);
+    const taskId = `task_${randomBytes(6).toString("hex")}`;
+    const bountyIdBytes32 = keccak256(toBytes(taskId));
+    const commitmentBytes32 = keccak256(
+      toBytes(
+        `egoshield:bounty:v1:${taskId}:${parsed.data.labAlias}:${parsed.data.ratePerMinUsd}:${parsed.data.targetMinutes}`
+      )
+    );
+
+    let escrowTxHash: `0x${string}` | undefined;
+    const privateKey = getRelayerPrivateKey();
+
+    if (privateKey) {
+      try {
+        const account = privateKeyToAccount(privateKey);
+        const transport = createBscTransport(20_000);
+        const publicClient = createPublicClient({
+          chain: bscTestnet,
+          transport,
+        });
+        const walletClient = createWalletClient({
+          account,
+          chain: bscTestnet,
+          transport,
+        });
+
+        const rateCents = BigInt(
+          Math.max(1, Math.round(parsed.data.ratePerMinUsd * 100))
+        );
+        const targetMinutesUint32 = Math.min(
+          0xffffffff,
+          Math.max(1, Math.round(parsed.data.targetMinutes))
+        );
+
+        const txHash = await walletClient.writeContract({
+          address: EGOSHIELD_POOL_ADDRESS,
+          abi: EGOSHIELD_POOL_ABI,
+          functionName: "registerBountyCommitment",
+          args: [
+            bountyIdBytes32,
+            commitmentBytes32,
+            rateCents,
+            targetMinutesUint32,
+          ],
+        });
+
+        const receipt = await publicClient.waitForTransactionReceipt({
+          hash: txHash,
+          confirmations: 1,
+          timeout: 60_000,
+        });
+
+        if (receipt.status === "success") {
+          escrowTxHash = txHash;
+        }
+      } catch {
+        // Keep deterministic keccak256 commitment without fabricating a tx hash
+        escrowTxHash = undefined;
+      }
+    }
+
+    const task = await createServerTask({
+      ...parsed.data,
+      id: taskId,
+      escrowCommitment: commitmentBytes32,
+      ...(escrowTxHash ? { escrowTxHash } : {}),
+    });
+
     return NextResponse.json(
       {
         task,
