@@ -6,26 +6,32 @@ import { usePathname } from "next/navigation";
 import {
   Shield,
   Camera,
-  LayoutGrid,
   ListChecks,
   Wallet,
   FlaskConical,
   Menu,
   X,
+  ArrowLeft,
+  UserCheck,
 } from "lucide-react";
 import { loadSubmissions } from "@/lib/store";
 
-const NAV_LINKS = [
-  { href: "/", label: "Overview", icon: LayoutGrid },
+const CONTRIBUTOR_LINKS = [
   { href: "/tasks", label: "POV Tasks", icon: ListChecks },
   { href: "/payouts", label: "Private Payouts", icon: Wallet },
-  { href: "/labs", label: "Lab Portal", icon: FlaskConical },
 ];
 
 export function Navbar() {
   const pathname = usePathname();
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [mobileOpen, setMobileOpen] = useState<boolean>(false);
+
+  const isHome = pathname === "/";
+  const isLabPortal = pathname.startsWith("/labs");
+  const isContributorApp =
+    pathname.startsWith("/tasks") ||
+    pathname.startsWith("/record") ||
+    pathname.startsWith("/payouts");
 
   useEffect(() => {
     const syncPending = () => {
@@ -52,60 +58,138 @@ export function Navbar() {
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
         {/* Brand Logo */}
         <Link href="/" className="group flex items-center gap-2.5">
-          <div className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 transition group-hover:border-emerald-400/50 group-hover:bg-emerald-500/15">
+          <div
+            className={`relative flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+              isLabPortal
+                ? "border-amber-500/35 bg-amber-500/10 text-amber-400 group-hover:border-amber-400/60"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400 group-hover:border-emerald-400/50 group-hover:bg-emerald-500/15"
+            }`}
+          >
             <Shield className="h-5 w-5" />
-            <Camera className="absolute h-2.5 w-2.5 translate-y-[0.5px] text-emerald-200" />
+            <Camera
+              className={`absolute h-2.5 w-2.5 translate-y-[0.5px] ${
+                isLabPortal ? "text-amber-200" : "text-emerald-200"
+              }`}
+            />
           </div>
           <div className="flex flex-col">
             <span className="text-sm font-semibold tracking-tight text-zinc-100">
               EgoShield
             </span>
             <span className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-              Private POV AI
+              {isLabPortal
+                ? "Robotics Lab Console"
+                : isContributorApp
+                ? "Contributor App"
+                : "Private POV AI"}
             </span>
           </div>
         </Link>
 
-        {/* Desktop Nav */}
-        <nav className="hidden items-center gap-1 md:flex">
-          {NAV_LINKS.map((item) => {
-            const Icon = item.icon;
-            const isActive =
-              item.href === "/"
-                ? pathname === "/"
-                : pathname.startsWith(item.href);
+        {/* Desktop Nav — Strictly separated by portal */}
+        {isHome && (
+          <nav className="hidden items-center gap-1 md:flex">
+            <a
+              href="#contributors"
+              className="rounded-lg px-3 py-2 text-sm font-medium text-zinc-400 transition hover:bg-zinc-900/60 hover:text-emerald-300"
+            >
+              For Contributors
+            </a>
+            <a
+              href="#labs"
+              className="rounded-lg px-3 py-2 text-sm font-medium text-zinc-400 transition hover:bg-zinc-900/60 hover:text-amber-300"
+            >
+              For AI Labs
+            </a>
+            <a
+              href="#pipeline"
+              className="rounded-lg px-3 py-2 text-sm font-medium text-zinc-400 transition hover:bg-zinc-900/60 hover:text-zinc-100"
+            >
+              Privacy Pipeline
+            </a>
+          </nav>
+        )}
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  isActive
-                    ? "bg-zinc-900 text-emerald-400 ring-1 ring-zinc-800"
-                    : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100"
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{item.label}</span>
-                {item.href === "/payouts" && pendingCount > 0 && (
-                  <span className="ml-0.5 inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
-                    {pendingCount}
-                  </span>
-                )}
-              </Link>
-            );
-          })}
-        </nav>
+        {isContributorApp && (
+          <nav className="hidden items-center gap-1 md:flex">
+            {CONTRIBUTOR_LINKS.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                pathname.startsWith(item.href) ||
+                (item.href === "/tasks" && pathname.startsWith("/record"));
 
-        {/* Status Badge + Mobile Toggle */}
-        <div className="flex items-center gap-3">
-          <div className="hidden items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 font-mono text-xs text-emerald-300 sm:flex">
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                    isActive
+                      ? "bg-zinc-900 text-emerald-400 ring-1 ring-zinc-800"
+                      : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                  {item.href === "/payouts" && pendingCount > 0 && (
+                    <span className="ml-0.5 inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                      {pendingCount}
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
+          </nav>
+        )}
+
+        {isLabPortal && (
+          <nav className="hidden items-center gap-2 md:flex">
+            <span className="inline-flex items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-1.5 text-sm font-medium text-amber-300 ring-1 ring-amber-500/25">
+              <FlaskConical className="h-4 w-4" />
+              <span>Confidential Bounty &amp; Dataset Console</span>
             </span>
-            <span>BNB Testnet · Privacy Shield</span>
-          </div>
+          </nav>
+        )}
+
+        {/* Right Actions — Portal-aware */}
+        <div className="flex items-center gap-2.5">
+          {isHome && (
+            <div className="hidden items-center gap-2 md:flex">
+              <Link
+                href="/tasks"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                <span>Contributor App</span>
+              </Link>
+              <Link
+                href="/labs"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-1.5 text-xs font-semibold text-amber-300 transition hover:border-amber-400/60 hover:bg-amber-500/15"
+              >
+                <FlaskConical className="h-3.5 w-3.5" />
+                <span>Labs Console</span>
+              </Link>
+            </div>
+          )}
+
+          {isContributorApp && (
+            <div className="hidden items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 font-mono text-xs text-emerald-300 sm:flex">
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              </span>
+              <span>Contributor · Privacy Shield</span>
+            </div>
+          )}
+
+          {isLabPortal && (
+            <Link
+              href="/"
+              className="hidden items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 sm:inline-flex"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Exit Lab Console</span>
+            </Link>
+          )}
 
           <button
             type="button"
@@ -118,44 +202,96 @@ export function Navbar() {
         </div>
       </div>
 
-      {/* Mobile Nav */}
+      {/* Mobile Nav — Portal-aware */}
       {mobileOpen && (
         <div className="border-t border-zinc-800 bg-zinc-950 px-4 py-3 md:hidden">
-          <div className="flex flex-col gap-1">
-            {NAV_LINKS.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                item.href === "/"
-                  ? pathname === "/"
-                  : pathname.startsWith(item.href);
-
-              return (
+          <div className="flex flex-col gap-1.5">
+            {isHome && (
+              <>
                 <Link
-                  key={item.href}
-                  href={item.href}
+                  href="/tasks"
                   onClick={() => setMobileOpen(false)}
-                  className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition ${
-                    isActive
-                      ? "bg-zinc-900 text-emerald-400"
-                      : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100"
-                  }`}
+                  className="flex items-center gap-2.5 rounded-lg bg-emerald-500 px-3 py-2.5 text-sm font-semibold text-zinc-950"
                 >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4" />
-                    {item.label}
-                  </span>
-                  {item.href === "/payouts" && pendingCount > 0 && (
-                    <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
-                      {pendingCount}
-                    </span>
-                  )}
+                  <UserCheck className="h-4 w-4" />
+                  <span>Open Contributor App</span>
                 </Link>
-              );
-            })}
-            <div className="mt-2 flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 font-mono text-xs text-emerald-300">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              BNB Testnet · Privacy Shield
-            </div>
+                <Link
+                  href="/labs"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex items-center gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-sm font-semibold text-amber-300"
+                >
+                  <FlaskConical className="h-4 w-4" />
+                  <span>Open Robotics Lab Console</span>
+                </Link>
+                <a
+                  href="#pipeline"
+                  onClick={() => setMobileOpen(false)}
+                  className="rounded-lg px-3 py-2 text-sm text-zinc-400 hover:bg-zinc-900"
+                >
+                  Privacy Pipeline
+                </a>
+              </>
+            )}
+
+            {isContributorApp && (
+              <>
+                {CONTRIBUTOR_LINKS.map((item) => {
+                  const Icon = item.icon;
+                  const isActive =
+                    pathname.startsWith(item.href) ||
+                    (item.href === "/tasks" && pathname.startsWith("/record"));
+
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setMobileOpen(false)}
+                      className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition ${
+                        isActive
+                          ? "bg-zinc-900 text-emerald-400"
+                          : "text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon className="h-4 w-4" />
+                        {item.label}
+                      </span>
+                      {item.href === "/payouts" && pendingCount > 0 && (
+                        <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                          {pendingCount}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+                <Link
+                  href="/"
+                  onClick={() => setMobileOpen(false)}
+                  className="mt-1 flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-zinc-500 hover:text-zinc-300"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to EgoShield Home</span>
+                </Link>
+              </>
+            )}
+
+            {isLabPortal && (
+              <>
+                <div className="flex items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300">
+                  <FlaskConical className="h-4 w-4" />
+                  <span>Robotics Lab Console</span>
+                </div>
+                <Link
+                  href="/"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex items-center gap-2 rounded-lg border border-zinc-800 px-3 py-2.5 text-sm text-zinc-300"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span>Exit Lab Console</span>
+                </Link>
+              </>
+            )}
           </div>
         </div>
       )}

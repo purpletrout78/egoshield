@@ -113,9 +113,17 @@ export default function LabsPage() {
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
       {/* Header */}
       <div className="border-b border-zinc-800 pb-8">
-        <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-mono text-xs text-emerald-300">
-          <FlaskConical className="h-3.5 w-3.5" />
-          <span>Confidential Embodied AI Procurement</span>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-xs text-amber-300">
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>Isolated Robotics Lab Console · Confidential Procurement</span>
+          </div>
+          <Link
+            href="/"
+            className="font-mono text-xs text-zinc-400 transition hover:text-zinc-200"
+          >
+            ← Return to EgoShield Home
+          </Link>
         </div>
         <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-100">
           Robotics Lab Bounty Portal

@@ -6,13 +6,16 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  Database,
   EyeOff,
   FileLock2,
+  FlaskConical,
   Lock,
   Network,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  UserCheck,
   Wallet,
   XCircle,
 } from "lucide-react";
@@ -78,9 +81,6 @@ export default function HomePage() {
   const pendingPayoutUsd = submissions
     .filter((s) => s.status === "pending_payout")
     .reduce((sum, s) => sum + s.payoutUsd, 0);
-  const settledClipsCount = submissions.filter(
-    (s) => s.status === "settled_privately"
-  ).length;
 
   return (
     <div className="relative overflow-hidden">
@@ -89,7 +89,7 @@ export default function HomePage() {
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[520px] bg-radial-glow" />
 
       {/* Hero Section */}
-      <section className="relative mx-auto max-w-7xl px-4 pb-16 pt-16 sm:px-6 sm:pt-24 lg:px-8">
+      <section className="relative mx-auto max-w-7xl px-4 pb-12 pt-14 sm:px-6 sm:pt-20 lg:px-8">
         <div className="mx-auto max-w-4xl text-center">
           <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 font-mono text-xs text-emerald-300">
             <Sparkles className="h-3.5 w-3.5" />
@@ -104,85 +104,212 @@ export default function HomePage() {
           </h1>
 
           <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-zinc-400 sm:text-lg">
-            Humanoid robotics labs need millions of hours of real-world kitchen,
-            laundry, and workshop manipulation footage. EgoShield lets
-            contributors record egocentric chores with automatic on-device
-            redaction, client-side encryption, and shielded BNB Chain payouts.
+            EgoShield connects everyday POV contributors and embodied AI labs
+            through two dedicated portals—keeping contributor homes and wallets
+            private while keeping robotics R&amp;D roadmaps confidential.
           </p>
+        </div>
 
-          <div className="mt-9 flex flex-col items-center justify-center gap-3.5 sm:flex-row">
-            <Link
-              href="/tasks"
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-3.5 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 sm:w-auto"
-            >
-              <span>Start Recording &amp; Earning</span>
-              <ArrowRight className="h-4 w-4" />
-            </Link>
+        {/* Dedicated Separated Portals: Users (Contributors) vs. Robotics Labs */}
+        <div id="portals" className="mt-12 grid gap-6 lg:grid-cols-2">
+          {/* Contributor (Users) Section */}
+          <div
+            id="contributors"
+            className="scroll-mt-24 flex flex-col justify-between rounded-2xl border border-emerald-500/30 bg-zinc-900/80 p-7 shadow-xl shadow-emerald-950/20 backdrop-blur-sm transition hover:border-emerald-400/50"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                  <UserCheck className="h-3.5 w-3.5" />
+                  For Contributors (Users)
+                </span>
+                <span className="font-mono text-xs text-emerald-400">
+                  {tasks.length} active bounties
+                </span>
+              </div>
 
-            <Link
-              href="/record/task-laundry-01"
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/80 px-6 py-3.5 text-sm font-semibold text-zinc-100 transition hover:border-emerald-500/50 hover:bg-zinc-900 sm:w-auto"
-            >
-              <Camera className="h-4 w-4 text-emerald-400" />
-              <span>Launch Demo Recorder</span>
-            </Link>
+              <h2 className="mt-5 text-2xl font-bold tracking-tight text-zinc-50">
+                Film Everyday Chores &amp; Get Paid Privately
+              </h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
+                Mount your phone, record mundane tasks like folding laundry or
+                washing dishes, and earn per verified minute—without ever
+                exposing your face, voice, home IP, or wallet balance.
+              </p>
+
+              <ul className="mt-5 space-y-2.5 text-sm text-zinc-300">
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>
+                    <strong className="text-zinc-100">On-device privacy shield:</strong>{" "}
+                    faces blurred, audio stripped, and EXIF removed locally.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>
+                    <strong className="text-zinc-100">Hidden home network:</strong>{" "}
+                    submissions routed through the Nym Mixnet.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>
+                    <strong className="text-zinc-100">Shielded AnomaPay payouts:</strong>{" "}
+                    unlinkable earnings on BNB Chain with private tax receipts.
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="mt-7 border-t border-zinc-800 pt-5">
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <Link
+                  href="/tasks"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
+                >
+                  <span>Enter Contributor App</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+                <Link
+                  href="/record/task-laundry-01"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950/70 px-4 py-3 text-sm font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                >
+                  <Camera className="h-4 w-4 text-emerald-400" />
+                  <span>Demo Recorder</span>
+                </Link>
+              </div>
+              {pendingPayoutUsd > 0 && (
+                <div className="mt-3 flex items-center justify-between rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs">
+                  <span className="text-zinc-400">
+                    You have{" "}
+                    <strong className="font-mono text-emerald-300">
+                      ${pendingPayoutUsd.toFixed(2)}
+                    </strong>{" "}
+                    ready to settle privately
+                  </span>
+                  <Link
+                    href="/payouts"
+                    className="font-mono font-semibold text-emerald-400 hover:underline"
+                  >
+                    Claim →
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Robotics & AI Labs Section (Completely Separated Portal) */}
+          <div
+            id="labs"
+            className="scroll-mt-24 flex flex-col justify-between rounded-2xl border border-amber-500/30 bg-zinc-900/80 p-7 shadow-xl shadow-amber-950/20 backdrop-blur-sm transition hover:border-amber-400/50"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                  <FlaskConical className="h-3.5 w-3.5" />
+                  For Robotics &amp; AI Labs
+                </span>
+                <span className="font-mono text-xs text-amber-400">
+                  Separate Enterprise Console
+                </span>
+              </div>
+
+              <h2 className="mt-5 text-2xl font-bold tracking-tight text-zinc-50">
+                Source Verified POV Datasets Confidentially
+              </h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
+                Publish private egocentric data bounties for Vision-Language-Action
+                (VLA) and humanoid training—without revealing your task priorities,
+                labeling budgets, or treasury flows to competitors.
+              </p>
+
+              <ul className="mt-5 space-y-2.5 text-sm text-zinc-300">
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    <strong className="text-zinc-100">Pseudonymous lab aliases:</strong>{" "}
+                    fund shielded escrow commitments without doxxing your R&amp;D roadmap.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    <strong className="text-zinc-100">Pre-sanitized compliance:</strong>{" "}
+                    every incoming clip is face-redacted, audio-free, and motion-scored.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    <strong className="text-zinc-100">End-to-end encrypted delivery:</strong>{" "}
+                    AES-256-GCM clips with SHA-256 commitments decryptable only by your lab.
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="mt-7 border-t border-zinc-800 pt-5">
+              <Link
+                href="/labs"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-5 py-3 text-sm font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25"
+              >
+                <Database className="h-4 w-4 text-amber-400" />
+                <span>Open Robotics Lab Console</span>
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <p className="mt-3 text-center font-mono text-[11px] text-zinc-500">
+                Isolated from the Contributor App · For data buyers &amp; robotics teams
+              </p>
+            </div>
           </div>
         </div>
 
-        {/* Live Platform Stats */}
-        <div className="mt-14 grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 backdrop-blur-sm">
+        {/* Network Snapshot */}
+        <div className="mt-10 grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
-              Active POV Bounties
+              Shielded Bounty Pool
             </p>
-            <p className="mt-2 font-mono text-2xl font-bold text-zinc-100 sm:text-3xl">
-              {tasks.length}
+            <p className="mt-1.5 font-mono text-2xl font-bold text-zinc-100">
+              ${totalBountyPoolUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}
             </p>
             <p className="mt-1 text-xs text-emerald-400">
-              ${totalBountyPoolUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })} shielded escrow pool
+              Across {tasks.length} active chore datasets
             </p>
           </div>
 
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 backdrop-blur-sm">
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
               Verified POV Footage
             </p>
-            <p className="mt-2 font-mono text-2xl font-bold text-zinc-100 sm:text-3xl">
+            <p className="mt-1.5 font-mono text-2xl font-bold text-zinc-100">
               {totalMinutesCollected.toLocaleString()} min
             </p>
             <p className="mt-1 text-xs text-zinc-400">
-              100% face &amp; audio redacted locally
+              100% face &amp; audio scrubbed on-device
             </p>
           </div>
 
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 backdrop-blur-sm">
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
-              Your Clips Submitted
+              Privacy Stack
             </p>
-            <p className="mt-2 font-mono text-2xl font-bold text-zinc-100 sm:text-3xl">
-              {submissions.length}
-            </p>
-            <p className="mt-1 text-xs text-amber-400">
-              {settledClipsCount} settled · {submissions.length - settledClipsCount} pending
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 backdrop-blur-sm">
-            <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
-              Pending Shielded Payout
-            </p>
-            <p className="mt-2 font-mono text-2xl font-bold text-emerald-400 sm:text-3xl">
-              ${pendingPayoutUsd.toFixed(2)}
+            <p className="mt-1.5 font-mono text-2xl font-bold text-amber-300">
+              AnomaPay + Nym
             </p>
             <p className="mt-1 text-xs text-zinc-400">
-              Ready for private BNB settlement
+              Shielded BNB Chain settlement &amp; mixnet routing
             </p>
           </div>
         </div>
       </section>
 
       {/* 4-Step Privacy Pipeline */}
-      <section className="relative mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+      <section
+        id="pipeline"
+        className="relative scroll-mt-20 mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8"
+      >
         <div className="mb-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
             <p className="font-mono text-xs uppercase tracking-widest text-emerald-400">
@@ -231,7 +358,7 @@ export default function HomePage() {
                   </p>
                 </div>
 
-                <div className="mt-5 pt-4 border-t border-zinc-800/80">
+                <div className="mt-5 border-t border-zinc-800/80 pt-4">
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] font-medium ${
                       isEmerald
