@@ -9,6 +9,8 @@ import {
   Brain,
   Camera,
   CheckCircle2,
+  Compass,
+  Cpu,
   EyeOff,
   FileKey,
   Loader2,
@@ -18,6 +20,7 @@ import {
   MonitorPlay,
   Network,
   RotateCcw,
+  ScanFace,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -27,6 +30,15 @@ import {
   XCircle,
 } from "lucide-react";
 import { encryptVideoBlob } from "@/lib/crypto";
+import {
+  CrossBrowserFaceShield,
+  getDetectorEngineLabel,
+  type RedactionBox,
+} from "@/lib/face-shield";
+import {
+  evaluateHardwareTier,
+  type HardwareCapabilities,
+} from "@/lib/hardware-tier";
 import {
   connectNymMixnet,
   getNymClientInfo,
@@ -52,42 +64,12 @@ interface PovRecorderStudioProps {
 
 type InputMode = "demo" | "camera";
 
-interface RedactBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  label: string;
-}
-
 interface EncryptionResult {
   encryptedBlob: Blob;
   contentCommitmentSha256: string;
   encryptionIvHex: string;
   encryptionKeyFingerprint: string;
   rawKeyBase64: string;
-}
-
-interface DetectedFaceLike {
-  boundingBox: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  };
-}
-
-interface FaceDetectorLike {
-  detect: (
-    image: HTMLCanvasElement | HTMLVideoElement
-  ) => Promise<DetectedFaceLike[]>;
-}
-
-interface WindowWithFaceDetector extends Window {
-  FaceDetector?: new (options?: {
-    fastMode?: boolean;
-    maxDetectedFaces?: number;
-  }) => FaceDetectorLike;
 }
 
 const CANVAS_W = 960;
@@ -132,9 +114,35 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function calculatePayoutUsd(durationSec: number, ratePerMinUsd: number): number {
-  const raw = (durationSec / 60) * ratePerMinUsd;
+function calculatePayoutUsd(
+  durationSec: number,
+  ratePerMinUsd: number,
+  payoutMultiplier = 1.0
+): number {
+  const raw = (durationSec / 60) * ratePerMinUsd * payoutMultiplier;
   return Number(Math.max(0.05, raw).toFixed(2));
+}
+
+function getHardwareTierBadge(capabilities: HardwareCapabilities): {
+  shortLabel: string;
+  classes: string;
+} {
+  if (capabilities.tier === "robotics_grade") {
+    return {
+      shortLabel: "Robotics-Grade · 1.0×",
+      classes: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+    };
+  }
+  if (capabilities.tier === "standard_capture") {
+    return {
+      shortLabel: "Standard Capture · 0.85×",
+      classes: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+    };
+  }
+  return {
+    shortLabel: "Demo Simulator",
+    classes: "border-cyan-500/40 bg-cyan-500/15 text-cyan-300",
+  };
 }
 
 function truncateNymAddress(address: string): string {
@@ -178,9 +186,9 @@ function pixelateRegion(
 
 function drawRedactionHud(
   ctx: CanvasRenderingContext2D,
-  box: RedactBox
+  box: RedactionBox
 ): void {
-  const { x, y, w, h, label } = box;
+  const { x, y, width: w, height: h, label } = box;
   const corner = Math.min(18, w * 0.25, h * 0.25);
 
   ctx.save();
@@ -245,7 +253,7 @@ function drawDemoPovScene(
   ctx: CanvasRenderingContext2D,
   tSec: number,
   category: PovTask["category"]
-): RedactBox[] {
+): RedactionBox[] {
   // 1. Background room & upper wall (top 28%)
   const wallGrad = ctx.createLinearGradient(0, 0, 0, CANVAS_H * 0.3);
   wallGrad.addColorStop(0, "#1c1917");
@@ -532,16 +540,18 @@ function drawDemoPovScene(
     {
       x: headCenterX - 42,
       y: headCenterY - 46,
-      w: 84,
-      h: 96,
-      label: "PII REDACTED · FACE",
+      width: 84,
+      height: 96,
+      label: "FACE REDACTED · MIRROR",
+      source: "ycbcr_cluster",
     },
     {
       x: 42,
       y: 30,
-      w: 138,
-      h: 96,
+      width: 138,
+      height: 96,
       label: "PII REDACTED · PHOTO",
+      source: "upper_guard",
     },
   ];
 }
@@ -563,11 +573,20 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const [nymErrorNote, setNymErrorNote] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Live telemetry
+  // Live telemetry & hardware readiness
   const [motionScore, setMotionScore] = useState(0);
   const [redactedRegionsCount, setRedactedRegionsCount] = useState(0);
-  const [nativeFaceDetectorAvailable, setNativeFaceDetectorAvailable] =
-    useState(false);
+  const [detectorEngineLabel, setDetectorEngineLabel] = useState<string>(
+    "Cross-Browser YCbCr Vision Shield (Safari/Firefox Ready)"
+  );
+  const [hardwareCapabilities, setHardwareCapabilities] =
+    useState<HardwareCapabilities>(() =>
+      evaluateHardwareTier({
+        mode: "demo",
+        track: null,
+        imuLiveSamples: 0,
+      })
+    );
 
   // Recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -577,6 +596,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const [recordedDurationSec, setRecordedDurationSec] = useState(0);
   const [recordedMotionScore, setRecordedMotionScore] = useState(0);
   const [recordedRedactedCount, setRecordedRedactedCount] = useState(0);
+  const [recordedPayoutMultiplier, setRecordedPayoutMultiplier] = useState(1.0);
 
   // Encryption, AI verification & submission state
   const [verifierInfo, setVerifierInfo] = useState<{
@@ -615,11 +635,12 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const nextSampleSecRef = useRef<number>(0.8);
   const finalSnapshotTakenRef = useRef<boolean>(false);
 
-  // FaceDetector refs
-  const faceDetectorRef = useRef<FaceDetectorLike | null>(null);
-  const detectedFacesRef = useRef<RedactBox[]>([]);
-  const faceDetectBusyRef = useRef(false);
-  const lastFaceDetectMsRef = useRef(0);
+  // Cross-browser FaceShield & hardware telemetry refs
+  const faceShieldRef = useRef<CrossBrowserFaceShield | null>(null);
+  const activeVideoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const imuSamplesRef = useRef<number>(0);
+  const hardwareCapabilitiesRef =
+    useRef<HardwareCapabilities>(hardwareCapabilities);
 
   // Refs mirroring reactive state for the RAF loop
   const inputModeRef = useRef<InputMode>(inputMode);
@@ -644,7 +665,38 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
 
-  // Initialize native FaceDetector if supported by browser, sync Nym singleton & check AI verifier status
+  useEffect(() => {
+    hardwareCapabilitiesRef.current = hardwareCapabilities;
+  }, [hardwareCapabilities]);
+
+  const refreshHardwareCapabilities = useCallback(
+    (modeOverride?: InputMode) => {
+      const mode = modeOverride ?? inputModeRef.current;
+      const next = evaluateHardwareTier({
+        mode,
+        track: mode === "camera" ? activeVideoTrackRef.current : null,
+        imuLiveSamples: imuSamplesRef.current,
+      });
+
+      setHardwareCapabilities((prev) => {
+        if (
+          prev.tier === next.tier &&
+          prev.width === next.width &&
+          prev.height === next.height &&
+          prev.frameRate === next.frameRate &&
+          prev.facingMode === next.facingMode &&
+          prev.imuAvailable === next.imuAvailable &&
+          (prev.imuLiveSamples > 0) === (next.imuLiveSamples > 0)
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  // Initialize CrossBrowserFaceShield, passive devicemotion listener, Nym singleton & AI verifier probe
   useEffect(() => {
     let cancelled = false;
     const info = getNymClientInfo();
@@ -674,24 +726,53 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         cancelled = true;
       };
     }
-    const win = window as WindowWithFaceDetector;
-    if (typeof win.FaceDetector === "function") {
-      try {
-        faceDetectorRef.current = new win.FaceDetector({
-          fastMode: true,
-          maxDetectedFaces: 4,
-        });
-        setNativeFaceDetectorAvailable(true);
-      } catch {
-        faceDetectorRef.current = null;
-        setNativeFaceDetectorAvailable(false);
+
+    if (!faceShieldRef.current) {
+      faceShieldRef.current = new CrossBrowserFaceShield();
+    }
+    setDetectorEngineLabel(getDetectorEngineLabel());
+    refreshHardwareCapabilities();
+
+    const hasNumericReading = (value: number | null | undefined): boolean =>
+      typeof value === "number" && Number.isFinite(value);
+
+    const handleDeviceMotion = (event: DeviceMotionEvent) => {
+      const hasReading =
+        hasNumericReading(event.acceleration?.x) ||
+        hasNumericReading(event.acceleration?.y) ||
+        hasNumericReading(event.acceleration?.z) ||
+        hasNumericReading(event.accelerationIncludingGravity?.x) ||
+        hasNumericReading(event.accelerationIncludingGravity?.y) ||
+        hasNumericReading(event.accelerationIncludingGravity?.z) ||
+        hasNumericReading(event.rotationRate?.alpha) ||
+        hasNumericReading(event.rotationRate?.beta) ||
+        hasNumericReading(event.rotationRate?.gamma);
+
+      if (!hasReading) return;
+      const wasZero = imuSamplesRef.current === 0;
+      imuSamplesRef.current += 1;
+      if (wasZero) {
+        refreshHardwareCapabilities();
       }
+    };
+
+    try {
+      window.addEventListener("devicemotion", handleDeviceMotion, {
+        passive: true,
+      });
+    } catch {
+      // Passive IMU listener optional on restricted contexts
     }
 
     return () => {
       cancelled = true;
+      try {
+        window.removeEventListener("devicemotion", handleDeviceMotion);
+      } catch {
+        // Ignore cleanup failure
+      }
     };
-  }, []);
+  }, [refreshHardwareCapabilities]);
 
   const captureRedactedSampleFrame = useCallback((): string | null => {
     const srcCanvas = canvasRef.current;
@@ -730,20 +811,26 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       cameraStreamRef.current.getTracks().forEach((track) => track.stop());
       cameraStreamRef.current = null;
     }
+    activeVideoTrackRef.current = null;
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    faceShieldRef.current?.reset();
     setCameraReady(false);
   }, []);
 
   // Handle switching between Camera and Demo mode
   useEffect(() => {
     let cancelled = false;
+    let delayedSettingsTimer: number | null = null;
 
     if (inputMode !== "camera") {
       stopCameraStream();
+      refreshHardwareCapabilities("demo");
       return;
     }
+
+    refreshHardwareCapabilities("camera");
 
     async function startCamera() {
       setCameraNotice(null);
@@ -788,12 +875,25 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         }
 
         cameraStreamRef.current = stream;
+        activeVideoTrackRef.current = stream.getVideoTracks()[0] ?? null;
+        faceShieldRef.current?.reset();
+
         const vid = videoRef.current;
         if (vid) {
           vid.srcObject = stream;
           await vid.play();
         }
+        if (cancelled) return;
+
         setCameraReady(true);
+        refreshHardwareCapabilities("camera");
+
+        // Re-check track settings shortly after stream settles (Safari/Firefox)
+        delayedSettingsTimer = window.setTimeout(() => {
+          if (!cancelled) {
+            refreshHardwareCapabilities("camera");
+          }
+        }, 600);
       } catch {
         if (!cancelled) {
           setCameraNotice(
@@ -808,9 +908,12 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
     return () => {
       cancelled = true;
+      if (delayedSettingsTimer !== null) {
+        window.clearTimeout(delayedSettingsTimer);
+      }
       stopCameraStream();
     };
-  }, [inputMode, stopCameraStream]);
+  }, [inputMode, stopCameraStream, refreshHardwareCapabilities]);
 
   // Main real-time canvas rendering & privacy redaction loop
   useEffect(() => {
@@ -838,7 +941,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
     const renderFrame = (nowMs: number) => {
       const tSec = (nowMs - startTimeMs) / 1000;
-      let activeBoxes: RedactBox[] = [];
+      let activeBoxes: RedactionBox[] = [];
 
       if (inputModeRef.current === "camera") {
         const vid = videoRef.current;
@@ -854,45 +957,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
           const dy = (CANVAS_H - drawH) / 2;
           ctx.drawImage(vid, dx, dy, drawW, drawH);
 
-          // Async native FaceDetector pass every ~140ms
-          if (
-            faceRedactionRef.current &&
-            faceDetectorRef.current &&
-            !faceDetectBusyRef.current &&
-            nowMs - lastFaceDetectMsRef.current > 140
-          ) {
-            faceDetectBusyRef.current = true;
-            lastFaceDetectMsRef.current = nowMs;
-            faceDetectorRef.current
-              .detect(canvas)
-              .then((faces) => {
-                detectedFacesRef.current = faces.map((f) => ({
-                  x: Math.max(0, f.boundingBox.x - 16),
-                  y: Math.max(0, f.boundingBox.y - 16),
-                  w: f.boundingBox.width + 32,
-                  h: f.boundingBox.height + 32,
-                  label: "PII REDACTED · FACE",
-                }));
-              })
-              .catch(() => {
-                // Keep upper-zone guard active
-              })
-              .finally(() => {
-                faceDetectBusyRef.current = false;
-              });
+          // Cross-browser on-device face shield (Native FaceDetector + YCbCr vision cluster)
+          if (faceRedactionRef.current) {
+            if (!faceShieldRef.current) {
+              faceShieldRef.current = new CrossBrowserFaceShield();
+            }
+            activeBoxes = faceShieldRef.current.detect(canvas, nowMs, {
+              enabled: true,
+              includeUpperGuardWhenEmpty: true,
+            });
           }
-
-          // Combine detected faces with an upper-frame horizon privacy band
-          activeBoxes = [
-            ...detectedFacesRef.current,
-            {
-              x: 16,
-              y: 12,
-              w: CANVAS_W - 32,
-              h: Math.round(CANVAS_H * 0.24),
-              label: "PII REDACTED · UPPER ZONE",
-            },
-          ];
         } else {
           ctx.fillStyle = "#09090b";
           ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
@@ -907,7 +981,10 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
           ctx.textAlign = "left";
         }
       } else {
-        activeBoxes = drawDemoPovScene(ctx, tSec, task.category);
+        const demoBoxes = drawDemoPovScene(ctx, tSec, task.category);
+        activeBoxes = faceShieldRef.current
+          ? faceShieldRef.current.preserveDemoBoxes(demoBoxes)
+          : demoBoxes;
       }
 
       // Compute real-time hand/scene motion score in the lower 2/3 of the frame (~6.5 Hz)
@@ -950,7 +1027,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       let currentRedactedCount = 0;
       if (faceRedactionRef.current && pixCtx) {
         for (const box of activeBoxes) {
-          pixelateRegion(ctx, pixCanvas, pixCtx, box.x, box.y, box.w, box.h, 14);
+          pixelateRegion(
+            ctx,
+            pixCanvas,
+            pixCtx,
+            box.x,
+            box.y,
+            box.width,
+            box.height,
+            14
+          );
           drawRedactionHud(ctx, box);
           currentRedactedCount += 1;
         }
@@ -1119,6 +1205,9 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       setRecordedDurationSec(Number(finalDuration.toFixed(1)));
       setRecordedMotionScore(Math.max(avgMotion, motionAccumulatorRef.current.max > 0 ? avgMotion : motionScore));
       setRecordedRedactedCount(maxRedactedDuringRecRef.current);
+      setRecordedPayoutMultiplier(
+        hardwareCapabilitiesRef.current.payoutMultiplier
+      );
       setRecordedBlob(blob);
       setRecordedUrl(url);
       setIsRecording(false);
@@ -1158,6 +1247,9 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     setRecordedDurationSec(0);
     setRecordedMotionScore(0);
     setRecordedRedactedCount(0);
+    setRecordedPayoutMultiplier(
+      hardwareCapabilitiesRef.current.payoutMultiplier
+    );
     setElapsedSec(0);
     setEncryptionResult(null);
     setEncryptionError(null);
@@ -1292,7 +1384,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
       const payoutUsd = calculatePayoutUsd(
         recordedDurationSec,
-        task.ratePerMinUsd
+        task.ratePerMinUsd,
+        recordedPayoutMultiplier
       );
       const payoutBnbEstimate = Number((payoutUsd / BNB_USD_RATE).toFixed(6));
 
@@ -1353,10 +1446,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     }
   };
 
+  const activePayoutMultiplier =
+    recordedBlob && !isRecording
+      ? recordedPayoutMultiplier
+      : hardwareCapabilities.payoutMultiplier;
   const livePayoutUsd = calculatePayoutUsd(
     isRecording ? elapsedSec : recordedDurationSec,
-    task.ratePerMinUsd
+    task.ratePerMinUsd,
+    activePayoutMultiplier
   );
+  const tierBadge = getHardwareTierBadge(hardwareCapabilities);
 
   return (
     <div className="space-y-6">
@@ -1419,10 +1518,9 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             </span>
           )}
           {inputMode === "camera" && cameraReady && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-950 px-3 py-1 text-zinc-300">
-              {nativeFaceDetectorAvailable
-                ? "FaceDetector API + Upper Zone"
-                : "Upper-Zone Mosaic Guard"}
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-emerald-300">
+              <Camera className="h-3.5 w-3.5" />
+              Live Camera Ready
             </span>
           )}
         </div>
@@ -1479,6 +1577,60 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             </div>
           </div>
 
+          {/* Hardware Readiness & Cross-Browser Face Engine Bar */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold ${tierBadge.classes}`}
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  {tierBadge.shortLabel}
+                </span>
+
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-zinc-300">
+                  {hardwareCapabilities.width > 0 &&
+                  hardwareCapabilities.height > 0
+                    ? `${hardwareCapabilities.width}×${hardwareCapabilities.height}${
+                        hardwareCapabilities.frameRate > 0
+                          ? ` · ${hardwareCapabilities.frameRate}fps`
+                          : ""
+                      }`
+                    : inputMode === "camera"
+                      ? "Detecting stream..."
+                      : "960×540 · 24fps"}
+                </span>
+
+                <span
+                  title={
+                    hardwareCapabilities.imuLiveSamples > 0
+                      ? `Live IMU telemetry active (${hardwareCapabilities.imuLiveSamples} samples)`
+                      : "No live gyroscope/accelerometer samples detected; capture remains open"
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium ${
+                    hardwareCapabilities.imuLiveSamples > 0
+                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                      : "border-zinc-700/80 bg-zinc-950 text-zinc-400"
+                  }`}
+                >
+                  <Compass className="h-3.5 w-3.5" />
+                  {hardwareCapabilities.imuLiveSamples > 0
+                    ? "IMU Active"
+                    : "No Gyro"}
+                </span>
+              </div>
+
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-950/40 px-2.5 py-1 font-mono text-[11px] text-emerald-300">
+                <ScanFace className="h-3.5 w-3.5 shrink-0" />
+                {detectorEngineLabel}
+              </span>
+            </div>
+
+            <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
+              {hardwareCapabilities.summary}
+            </p>
+          </div>
+
           {/* Live Telemetry & Record Controls */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
@@ -1518,8 +1670,11 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             </div>
 
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-              <div className="text-[11px] uppercase tracking-wider text-zinc-500">
-                Est. Payout
+              <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-zinc-500">
+                <span>Est. Payout</span>
+                <span className="font-mono text-[10px] text-zinc-400">
+                  {activePayoutMultiplier.toFixed(2).replace(/\.00$/, ".0")}×
+                </span>
               </div>
               <div className="mt-1 font-mono text-lg font-semibold text-amber-400">
                 ${livePayoutUsd.toFixed(2)}
@@ -1832,7 +1987,12 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                 <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
                   <div className="text-[10px] text-zinc-500">PAYOUT EST.</div>
                   <div className="mt-0.5 text-amber-400">
-                    ${calculatePayoutUsd(recordedDurationSec, task.ratePerMinUsd).toFixed(2)}
+                    $
+                    {calculatePayoutUsd(
+                      recordedDurationSec,
+                      task.ratePerMinUsd,
+                      recordedPayoutMultiplier
+                    ).toFixed(2)}
                   </div>
                 </div>
               </div>
@@ -2142,7 +2302,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                         Submit to Shielded Payroll ($
                         {calculatePayoutUsd(
                           recordedDurationSec,
-                          task.ratePerMinUsd
+                          task.ratePerMinUsd,
+                          recordedPayoutMultiplier
                         ).toFixed(2)}
                         )
                       </>

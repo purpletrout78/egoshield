@@ -61,6 +61,7 @@ import type {
   ShieldedKeyring,
   SubmissionRecord,
 } from "@/types/egoshield";
+import AnomaVerifier from "@/components/AnomaVerifier";
 
 const DEFAULT_PRIVACY_PROTOCOL = "Nym + AnomaPay" as const;
 
@@ -1109,6 +1110,12 @@ export default function PayoutsPage() {
           </div>
         )}
       </section>
+
+      {/* Cryptographic Verifier (AnomaPay 135-Byte CRC32 + Selective Disclosure Audit Proof) */}
+      <AnomaVerifier
+        currentPayAddress={keyring?.payAddress ?? null}
+        latestReceipt={receipts[0] ?? null}
+      />
     </div>
   );
 }

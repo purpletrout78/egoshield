@@ -417,8 +417,52 @@ export async function generateShieldedKeyring(): Promise<ShieldedKeyring> {
   return generateFallbackShieldedKeyring();
 }
 
+const BASE58_ALPHABET =
+  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE58_ALPHABET_MAP = new Map<string, number>(
+  Array.from(BASE58_ALPHABET).map((ch, idx) => [ch, idx])
+);
 const BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]+$/;
 const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
+
+function decodeBase58(input: string): Uint8Array | null {
+  if (input.length === 0 || !BASE58_REGEX.test(input)) {
+    return null;
+  }
+
+  let zeros = 0;
+  while (zeros < input.length && input[zeros] === "1") {
+    zeros += 1;
+  }
+
+  if (zeros === input.length) {
+    return new Uint8Array(zeros);
+  }
+
+  const bytes: number[] = [0];
+  for (let i = zeros; i < input.length; i += 1) {
+    const value = BASE58_ALPHABET_MAP.get(input[i]);
+    if (value === undefined) {
+      return null;
+    }
+    let carry = value;
+    for (let j = 0; j < bytes.length; j += 1) {
+      carry += bytes[j] * 58;
+      bytes[j] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+
+  const out = new Uint8Array(zeros + bytes.length);
+  for (let i = 0; i < bytes.length; i += 1) {
+    out[zeros + i] = bytes[bytes.length - 1 - i];
+  }
+  return out;
+}
 
 export function isValidPayAddress(address: string): boolean {
   if (typeof address !== "string") {
@@ -479,6 +523,330 @@ export async function verifyAnomaPayAddress(
   return {
     valid: isValidPayAddress(trimmed),
     sdkVerified: false,
+  };
+}
+
+export interface InspectedPayAddress {
+  valid: boolean;
+  sdkVerified: boolean;
+  format: "anoma_135_byte" | "fallback_anoma1" | "invalid";
+  totalBytes?: number;
+  crc32Valid?: boolean;
+  authorityPublicKeyHex?: string;
+  discoveryPublicKeyHex?: string;
+  encryptionPublicKeyHex?: string;
+  nullifierKeyCommitmentHex?: string;
+  error?: string;
+}
+
+/**
+ * Cryptographically inspects and verifies a 135-byte CRC32-checksummed AnomaPay
+ * PayAddress using `@anomaorg/anoma-app-sdk` on the client, decoding all 4 embedded
+ * public keys (33B Authority + 33B Discovery + 33B Encryption + 32B Nullifier
+ * Commitment + 4B CRC32 = 135 bytes). Also recognizes and checksum-verifies
+ * fallback `anoma1...` addresses generated without WASM.
+ */
+export async function inspectAnomaPayAddress(
+  address: string
+): Promise<InspectedPayAddress> {
+  if (typeof address !== "string" || address.trim().length === 0) {
+    return {
+      valid: false,
+      sdkVerified: false,
+      format: "invalid",
+      crc32Valid: false,
+      error: "PayAddress cannot be empty.",
+    };
+  }
+
+  const trimmed = address.trim();
+
+  if (trimmed.startsWith("anoma1")) {
+    const body = trimmed.slice("anoma1".length);
+    if (trimmed.length < 40 || !BASE58_REGEX.test(body)) {
+      return {
+        valid: false,
+        sdkVerified: false,
+        format: "invalid",
+        crc32Valid: false,
+        error: "Malformed fallback anoma1 PayAddress encoding.",
+      };
+    }
+
+    const decodedFallback = decodeBase58(body);
+    if (
+      decodedFallback &&
+      decodedFallback.length === 37 &&
+      decodedFallback[0] === 0x01
+    ) {
+      const versionedPayload = decodedFallback.slice(0, 33);
+      const providedChecksumHex = bytesToHex(decodedFallback.slice(33, 37));
+      const expectedChecksumHex = (await sha256Hex(versionedPayload)).slice(0, 8);
+
+      if (providedChecksumHex === expectedChecksumHex) {
+        return {
+          valid: true,
+          sdkVerified: false,
+          format: "fallback_anoma1",
+          totalBytes: decodedFallback.length,
+        };
+      }
+
+      return {
+        valid: false,
+        sdkVerified: false,
+        format: "invalid",
+        totalBytes: decodedFallback.length,
+        crc32Valid: false,
+        error:
+          "Fallback anoma1 PayAddress SHA-256 checksum mismatch (address modified or corrupted).",
+      };
+    }
+
+    return {
+      valid: false,
+      sdkVerified: false,
+      format: "invalid",
+      crc32Valid: false,
+      error: "Invalid fallback anoma1 PayAddress payload length or version byte.",
+    };
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      const sdk = await import("@anomaorg/anoma-app-sdk");
+      if (sdk.isValidPayAddress(trimmed)) {
+        const decoded = sdk.decodePayAddress(trimmed);
+        const totalBytes =
+          decoded.authorityPublicKey.length +
+          decoded.discoveryPublicKey.length +
+          decoded.encryptionPublicKey.length +
+          decoded.nullifierKeyCommitment.length +
+          4;
+
+        return {
+          valid: true,
+          sdkVerified: true,
+          format: "anoma_135_byte",
+          totalBytes,
+          crc32Valid: true,
+          authorityPublicKeyHex: bytesToHex(decoded.authorityPublicKey),
+          discoveryPublicKeyHex: bytesToHex(decoded.discoveryPublicKey),
+          encryptionPublicKeyHex: bytesToHex(decoded.encryptionPublicKey),
+          nullifierKeyCommitmentHex: bytesToHex(decoded.nullifierKeyCommitment),
+        };
+      }
+
+      return {
+        valid: false,
+        sdkVerified: true,
+        format: "invalid",
+        crc32Valid: false,
+        error:
+          "CRC32 checksum mismatch or invalid 135-byte AnomaPay PayAddress encoding.",
+      };
+    } catch {
+      // Fall back to synchronous validation if dynamic SDK import fails
+    }
+  }
+
+  if (isValidPayAddress(trimmed)) {
+    return {
+      valid: true,
+      sdkVerified: false,
+      format: "anoma_135_byte",
+      totalBytes: 135,
+    };
+  }
+
+  return {
+    valid: false,
+    sdkVerified: false,
+    format: "invalid",
+    crc32Valid: false,
+    error:
+      "CRC32 checksum mismatch or invalid 135-byte AnomaPay PayAddress encoding.",
+  };
+}
+
+export interface VerifiedAuditReceiptResult {
+  valid: boolean;
+  proofHashMatches: boolean;
+  payAddressValid: boolean;
+  recomputedProofHash: string;
+  claimedProofHash: string;
+  receipt?: SettlementReceipt;
+  error?: string;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Verifies an EgoShield selective-disclosure audit proof JSON document
+ * (supporting both the `{ schema, receipt, ... }` download wrapper and a raw
+ * `SettlementReceipt`) by recomputing the canonical SHA-256 proof digest and
+ * cryptographically checking `recipientPayAddress`.
+ */
+export async function verifySelectiveDisclosureReceipt(
+  rawJson: string
+): Promise<VerifiedAuditReceiptResult> {
+  if (typeof rawJson !== "string" || rawJson.trim().length === 0) {
+    return {
+      valid: false,
+      proofHashMatches: false,
+      payAddressValid: false,
+      recomputedProofHash: "",
+      claimedProofHash: "",
+      error: "Paste or upload an EgoShield audit proof JSON file to verify.",
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return {
+      valid: false,
+      proofHashMatches: false,
+      payAddressValid: false,
+      recomputedProofHash: "",
+      claimedProofHash: "",
+      error:
+        "Invalid JSON syntax. Ensure the audit proof file is valid JSON.",
+    };
+  }
+
+  if (!isPlainObject(parsed)) {
+    return {
+      valid: false,
+      proofHashMatches: false,
+      payAddressValid: false,
+      recomputedProofHash: "",
+      claimedProofHash: "",
+      error: "Expected a JSON object containing a SettlementReceipt.",
+    };
+  }
+
+  const candidate: Record<string, unknown> = isPlainObject(parsed.receipt)
+    ? parsed.receipt
+    : parsed;
+
+  const claimedProofHash =
+    typeof candidate.selectiveDisclosureProof === "string"
+      ? candidate.selectiveDisclosureProof
+      : "";
+
+  const rawSubmissionIds = candidate.submissionIds;
+  const submissionIds: string[] | null =
+    Array.isArray(rawSubmissionIds) &&
+    rawSubmissionIds.every((id): id is string => typeof id === "string")
+      ? rawSubmissionIds
+      : null;
+
+  if (
+    typeof candidate.protocol !== "string" ||
+    typeof candidate.chainId !== "number" ||
+    !Number.isFinite(candidate.chainId) ||
+    typeof candidate.recipientPayAddress !== "string" ||
+    submissionIds === null ||
+    typeof candidate.totalAmountUsd !== "number" ||
+    !Number.isFinite(candidate.totalAmountUsd) ||
+    typeof candidate.totalAmountBnb !== "number" ||
+    !Number.isFinite(candidate.totalAmountBnb) ||
+    typeof candidate.nullifierHash !== "string" ||
+    typeof candidate.poolCommitment !== "string" ||
+    typeof candidate.settledAt !== "string" ||
+    typeof candidate.selectiveDisclosureProof !== "string"
+  ) {
+    return {
+      valid: false,
+      proofHashMatches: false,
+      payAddressValid: false,
+      recomputedProofHash: "",
+      claimedProofHash,
+      error:
+        "JSON is missing required SettlementReceipt fields (protocol, chainId, recipientPayAddress, submissionIds, totalAmountUsd, totalAmountBnb, nullifierHash, poolCommitment, settledAt, or selectiveDisclosureProof).",
+    };
+  }
+
+  const settlementMode =
+    candidate.settlementMode === "relayer" ||
+    candidate.settlementMode === "wallet" ||
+    candidate.settlementMode === "demo"
+      ? candidate.settlementMode
+      : undefined;
+
+  const receipt: SettlementReceipt = {
+    id: typeof candidate.id === "string" ? candidate.id : "rcpt_unknown",
+    settledAt: candidate.settledAt,
+    chainId: candidate.chainId,
+    chainName:
+      typeof candidate.chainName === "string"
+        ? candidate.chainName
+        : BSC_TESTNET_CONFIG.chainName,
+    protocol: candidate.protocol as PrivacyProtocol,
+    txHash: typeof candidate.txHash === "string" ? candidate.txHash : "",
+    isLiveTestnetTx: Boolean(candidate.isLiveTestnetTx),
+    settlementMode,
+    relayerAddress:
+      typeof candidate.relayerAddress === "string"
+        ? candidate.relayerAddress
+        : undefined,
+    nullifierHash: candidate.nullifierHash,
+    poolCommitment: candidate.poolCommitment,
+    recipientPayAddress: candidate.recipientPayAddress,
+    submissionIds,
+    totalAmountUsd: candidate.totalAmountUsd,
+    totalAmountBnb: candidate.totalAmountBnb,
+    selectiveDisclosureProof: candidate.selectiveDisclosureProof,
+  };
+
+  const recomputedProofHash = await sha256Hex(
+    JSON.stringify({
+      schema: "egoshield.selective-disclosure.v1",
+      protocol: receipt.protocol,
+      chainId: receipt.chainId,
+      recipientPayAddress: receipt.recipientPayAddress,
+      submissionIds: receipt.submissionIds,
+      totalAmountUsd: receipt.totalAmountUsd,
+      totalAmountBnb: receipt.totalAmountBnb,
+      nullifierHash: receipt.nullifierHash,
+      poolCommitment: receipt.poolCommitment,
+      settledAt: receipt.settledAt,
+    })
+  );
+
+  const proofHashMatches =
+    recomputedProofHash === receipt.selectiveDisclosureProof;
+  const payAddressInspection = await inspectAnomaPayAddress(
+    receipt.recipientPayAddress
+  );
+  const payAddressValid = payAddressInspection.valid;
+  const valid = proofHashMatches && payAddressValid;
+
+  let error: string | undefined;
+  if (!proofHashMatches && !payAddressValid) {
+    error =
+      "Selective disclosure SHA-256 hash mismatch and invalid recipient PayAddress.";
+  } else if (!proofHashMatches) {
+    error =
+      "SHA-256 proof mismatch — one or more receipt fields were altered after settlement.";
+  } else if (!payAddressValid) {
+    error =
+      payAddressInspection.error ??
+      "Recipient PayAddress failed cryptographic checksum validation.";
+  }
+
+  return {
+    valid,
+    proofHashMatches,
+    payAddressValid,
+    recomputedProofHash,
+    claimedProofHash: receipt.selectiveDisclosureProof,
+    receipt,
+    error,
   };
 }
 
