@@ -20,7 +20,9 @@ const LOCAL_SUBMISSIONS_FILE = path.join(LOCAL_STORE_DIR, "submissions.json");
 const LOCAL_CLIPS_DIR = path.join(LOCAL_STORE_DIR, "clips");
 
 export function getStorageMode(): BackendStorageMode {
-  return Boolean(process.env.BLOB_READ_WRITE_TOKEN)
+  return Boolean(
+    process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID
+  )
     ? "vercel_blob"
     : "local_fallback";
 }
