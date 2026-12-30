@@ -225,7 +225,13 @@ async function main() {
 
 export const EGOSHIELD_POOL_CHAIN_ID = 97 as const;
 
-export const EGOSHIELD_POOL_ADDRESS = "${contractAddress}" as \`0x\${string}\`;
+const DEFAULT_POOL_ADDRESS = "${contractAddress}" as \`0x\${string}\`;
+const ENV_POOL_ADDRESS = process.env.NEXT_PUBLIC_EGOSHIELD_POOL_ADDRESS?.trim();
+
+export const EGOSHIELD_POOL_ADDRESS: \`0x\${string}\` =
+  ENV_POOL_ADDRESS && /^0x[0-9a-fA-F]{40}$/.test(ENV_POOL_ADDRESS)
+    ? (ENV_POOL_ADDRESS as \`0x\${string}\`)
+    : DEFAULT_POOL_ADDRESS;
 
 export const EGOSHIELD_POOL_DEPLOY_TX = "${deployHash}" as \`0x\${string}\`;
 

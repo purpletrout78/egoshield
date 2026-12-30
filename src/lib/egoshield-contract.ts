@@ -2,7 +2,15 @@
 
 export const EGOSHIELD_POOL_CHAIN_ID = 97 as const;
 
-export const EGOSHIELD_POOL_ADDRESS = "0xcf66f9f269f7489bc45046e620b71de8a7ee3de8" as `0x${string}`;
+const DEFAULT_POOL_ADDRESS =
+  "0xcf66f9f269f7489bc45046e620b71de8a7ee3de8" as `0x${string}`;
+
+const ENV_POOL_ADDRESS = process.env.NEXT_PUBLIC_EGOSHIELD_POOL_ADDRESS?.trim();
+
+export const EGOSHIELD_POOL_ADDRESS: `0x${string}` =
+  ENV_POOL_ADDRESS && /^0x[0-9a-fA-F]{40}$/.test(ENV_POOL_ADDRESS)
+    ? (ENV_POOL_ADDRESS as `0x${string}`)
+    : DEFAULT_POOL_ADDRESS;
 
 export const EGOSHIELD_POOL_DEPLOY_TX = "0x058af3f98db4812162a95a98db1cada887c10486337121162f7fc57ce3eb51eb" as `0x${string}`;
 
