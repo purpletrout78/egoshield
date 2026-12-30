@@ -28,11 +28,13 @@ import {
 import {
   BNB_USD_RATE,
   addReceipt,
+  fetchSubmissionsFromBackend,
   loadKeyring,
   loadReceipts,
   loadSubmissions,
   markSubmissionsSettled,
   saveKeyring,
+  syncSettledSubmissionsToBackend,
 } from "@/lib/store";
 import {
   BSC_TESTNET_CONFIG,
@@ -75,6 +77,39 @@ function receiptModeLabel(receipt: SettlementReceipt): string {
     return "Live BSC Testnet Tx";
   }
   return "Gasless Shielded Preview";
+}
+
+function mergeSubmissions(
+  localSubs: SubmissionRecord[],
+  remoteSubs: SubmissionRecord[]
+): SubmissionRecord[] {
+  const byId = new Map<string, SubmissionRecord>();
+  for (const sub of localSubs) {
+    byId.set(sub.id, sub);
+  }
+  for (const remote of remoteSubs) {
+    const existing = byId.get(remote.id);
+    if (!existing) {
+      byId.set(remote.id, remote);
+    } else {
+      const settled =
+        existing.status === "settled_privately" ||
+        remote.status === "settled_privately";
+      byId.set(remote.id, {
+        ...existing,
+        ...remote,
+        status: settled ? "settled_privately" : "pending_payout",
+        settlementReceiptId:
+          remote.settlementReceiptId ?? existing.settlementReceiptId,
+        encryptedClipUrl: remote.encryptedClipUrl ?? existing.encryptedClipUrl,
+        wrappedKeyBase64: remote.wrappedKeyBase64 ?? existing.wrappedKeyBase64,
+        aiVerification: remote.aiVerification ?? existing.aiVerification,
+      });
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
 }
 
 export default function PayoutsPage() {
@@ -122,8 +157,17 @@ export default function PayoutsPage() {
       })();
     }
 
-    setSubmissions(loadSubmissions());
+    const localSubs = loadSubmissions();
+    setSubmissions(localSubs);
     setReceipts(loadReceipts());
+
+    void fetchSubmissionsFromBackend()
+      .then(({ submissions: remoteSubs }) => {
+        setSubmissions((prev) => mergeSubmissions(prev, remoteSubs));
+      })
+      .catch(() => {
+        // Keep local cache when backend is unreachable
+      });
 
     void discoverInjectedWallets().then((wallets) => {
       setDiscoveredWallets(wallets);
@@ -338,14 +382,22 @@ export default function PayoutsPage() {
         connectedAddress: walletState?.address ?? null,
       });
 
-      const updatedSubs = markSubmissionsSettled(
-        pendingSubmissions.map((s) => s.id),
-        receipt
-      );
+      const settledIds = pendingSubmissions.map((s) => s.id);
+      const updatedSubs = markSubmissionsSettled(settledIds, receipt);
       const updatedReceipts = addReceipt(receipt);
       setSubmissions(updatedSubs);
       setReceipts(updatedReceipts);
       setSettleSuccessId(receipt.id);
+
+      try {
+        const syncedSubs = await syncSettledSubmissionsToBackend(
+          settledIds,
+          receipt
+        );
+        setSubmissions((prev) => mergeSubmissions(prev, syncedSubs));
+      } catch {
+        // Local settlement state already persisted
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Shielded settlement failed.";
@@ -798,6 +850,19 @@ export default function PayoutsPage() {
                       <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300 ring-1 ring-emerald-500/20">
                         QA {sub.qa.motionScore}/100
                       </span>
+                      {sub.aiVerification && (
+                        <span
+                          className={`rounded-md px-2 py-0.5 font-mono text-[10px] ring-1 ${
+                            sub.aiVerification.verified
+                              ? "bg-emerald-500/10 text-emerald-300 ring-emerald-500/25"
+                              : "bg-red-500/10 text-red-300 ring-red-500/25"
+                          }`}
+                        >
+                          {sub.aiVerification.verified
+                            ? `AI Verified ${sub.aiVerification.confidence}%`
+                            : `AI Rejected ${sub.aiVerification.confidence}%`}
+                        </span>
+                      )}
                       {sub.nymRouting && (
                         <span
                           className={`rounded-md px-2 py-0.5 font-mono text-[10px] ring-1 ${

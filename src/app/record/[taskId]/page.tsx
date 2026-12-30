@@ -13,7 +13,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import PovRecorderStudio from "@/components/PovRecorderStudio";
-import { getTaskById } from "@/lib/store";
+import { fetchTaskByIdFromBackend, getTaskById } from "@/lib/store";
 import type { PovTask } from "@/types/egoshield";
 
 export default function RecordTaskPage() {
@@ -25,14 +25,38 @@ export default function RecordTaskPage() {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+
     if (!taskId) {
       setTask(undefined);
       setLoaded(true);
       return;
     }
-    const found = getTaskById(taskId);
-    setTask(found);
-    setLoaded(true);
+
+    const cached = getTaskById(taskId);
+    if (cached) {
+      setTask(cached);
+      setLoaded(true);
+    }
+
+    void (async () => {
+      try {
+        const remote = await fetchTaskByIdFromBackend(taskId);
+        if (!cancelled) {
+          setTask(remote ?? cached);
+          setLoaded(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setTask(cached);
+          setLoaded(true);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [taskId]);
 
   if (!loaded) {

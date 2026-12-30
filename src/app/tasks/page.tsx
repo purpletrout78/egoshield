@@ -1,18 +1,24 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
   Camera,
   Clock,
   Lock,
+  RefreshCw,
   Search,
   Shield,
   SlidersHorizontal,
 } from "lucide-react";
-import { DEFAULT_TASKS, loadTasks } from "@/lib/store";
-import type { PovTask, PrivacyProtocol, TaskCategory } from "@/types/egoshield";
+import { DEFAULT_TASKS, fetchTasksFromBackend, loadTasks } from "@/lib/store";
+import type {
+  BackendStorageMode,
+  PovTask,
+  PrivacyProtocol,
+  TaskCategory,
+} from "@/types/egoshield";
 
 const CATEGORIES: Array<"All" | TaskCategory> = [
   "All",
@@ -29,12 +35,28 @@ function protocolBadgeClasses(_protocol: PrivacyProtocol): string {
 
 export default function TasksPage() {
   const [tasks, setTasks] = useState<PovTask[]>(DEFAULT_TASKS);
+  const [storageMode, setStorageMode] = useState<BackendStorageMode | null>(null);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [selectedCategory, setSelectedCategory] = useState<"All" | TaskCategory>("All");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
+  const syncTasks = useCallback(async () => {
+    setIsSyncing(true);
+    try {
+      const { tasks: synced, storageMode: mode } = await fetchTasksFromBackend();
+      setTasks(synced);
+      setStorageMode(mode);
+    } catch {
+      setTasks(loadTasks());
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
+
   useEffect(() => {
     setTasks(loadTasks());
-  }, []);
+    void syncTasks();
+  }, [syncTasks]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -70,13 +92,46 @@ export default function TasksPage() {
           </p>
         </div>
 
-        <Link
-          href="/payouts"
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
-        >
-          <span>View Private Payouts</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-2 font-mono text-[11px] text-zinc-400">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                storageMode === "vercel_blob"
+                  ? "bg-emerald-400"
+                  : isSyncing
+                    ? "animate-pulse bg-amber-400"
+                    : "bg-zinc-500"
+              }`}
+            />
+            <span>
+              {storageMode === "vercel_blob"
+                ? "Shared Blob Sync"
+                : isSyncing
+                  ? "Syncing Bounties..."
+                  : "Local Sync"}
+            </span>
+            <button
+              type="button"
+              onClick={() => void syncTasks()}
+              disabled={isSyncing}
+              className="ml-1 inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[10px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+              title="Refresh bounties from shared backend"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`}
+              />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          <Link
+            href="/payouts"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+          >
+            <span>View Private Payouts</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
       </div>
 
       {/* Filters + Search */}

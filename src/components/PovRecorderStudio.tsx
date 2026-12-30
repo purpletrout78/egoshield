@@ -6,6 +6,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  Brain,
   Camera,
   CheckCircle2,
   EyeOff,
@@ -21,6 +22,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Upload,
   Video,
   XCircle,
 } from "lucide-react";
@@ -31,8 +33,13 @@ import {
   sendMetadataViaNym,
   type NymConnectionState,
 } from "@/lib/nym-client";
-import { addSubmission, BNB_USD_RATE } from "@/lib/store";
+import {
+  BNB_USD_RATE,
+  submitRecordToBackend,
+  uploadEncryptedClip,
+} from "@/lib/store";
 import type {
+  AiVerificationResult,
   PovTask,
   PrivacyChecklist,
   QaMetrics,
@@ -85,7 +92,33 @@ interface WindowWithFaceDetector extends Window {
 
 const CANVAS_W = 960;
 const CANVAS_H = 540;
+const SAMPLE_W = 384;
+const SAMPLE_H = 216;
+const SAMPLE_JPEG_QUALITY = 0.72;
+const MAX_SAMPLED_FRAMES = 4;
 const MIN_DEMO_DURATION_SEC = 3;
+
+function getAiProviderBadge(mode: AiVerificationResult["mode"]): {
+  label: string;
+  classes: string;
+} {
+  if (mode === "gemini_vision") {
+    return {
+      label: "Gemini Vision Live",
+      classes: "border-cyan-500/40 bg-cyan-500/15 text-cyan-300",
+    };
+  }
+  if (mode === "openai_vision") {
+    return {
+      label: "OpenAI Vision Live",
+      classes: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+    };
+  }
+  return {
+    label: "Local Heuristic QA",
+    classes: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+  };
+}
 
 function formatTimer(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
@@ -545,11 +578,21 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const [recordedMotionScore, setRecordedMotionScore] = useState(0);
   const [recordedRedactedCount, setRecordedRedactedCount] = useState(0);
 
-  // Encryption & submission state
+  // Encryption, AI verification & submission state
+  const [verifierInfo, setVerifierInfo] = useState<{
+    configured: boolean;
+    provider: AiVerificationResult["mode"];
+  } | null>(null);
+  const [sampledFrames, setSampledFrames] = useState<string[]>([]);
+  const [aiVerification, setAiVerification] =
+    useState<AiVerificationResult | null>(null);
   const [isEncrypting, setIsEncrypting] = useState(false);
   const [encryptionResult, setEncryptionResult] =
     useState<EncryptionResult | null>(null);
   const [encryptionError, setEncryptionError] = useState<string | null>(null);
+  const [submitStepLabel, setSubmitStepLabel] = useState<string>(
+    "Routing commitment via Nym Mixnet..."
+  );
   const [submittedRecord, setSubmittedRecord] =
     useState<SubmissionRecord | null>(null);
 
@@ -565,8 +608,12 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   // Offscreen helpers
   const pixelateCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const prevMotionFrameRef = useRef<Uint8ClampedArray | null>(null);
   const lastMotionSampleMsRef = useRef<number>(0);
+  const sampledFramesRef = useRef<string[]>([]);
+  const nextSampleSecRef = useRef<number>(0.8);
+  const finalSnapshotTakenRef = useRef<boolean>(false);
 
   // FaceDetector refs
   const faceDetectorRef = useRef<FaceDetectorLike | null>(null);
@@ -597,14 +644,36 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
 
-  // Initialize native FaceDetector if supported by browser & sync Nym singleton state
+  // Initialize native FaceDetector if supported by browser, sync Nym singleton & check AI verifier status
   useEffect(() => {
+    let cancelled = false;
     const info = getNymClientInfo();
     setNymState(info.state);
     setNymAddress(info.selfAddress);
     setNymIsLive(info.isLiveMixnet);
 
-    if (typeof window === "undefined") return;
+    void fetch("/api/verify-clip")
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          configured: boolean;
+          provider: AiVerificationResult["mode"];
+        };
+      })
+      .then((data) => {
+        if (!cancelled && data) {
+          setVerifierInfo(data);
+        }
+      })
+      .catch(() => {
+        // Ignore status probe failure
+      });
+
+    if (typeof window === "undefined") {
+      return () => {
+        cancelled = true;
+      };
+    }
     const win = window as WindowWithFaceDetector;
     if (typeof win.FaceDetector === "function") {
       try {
@@ -617,6 +686,32 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         faceDetectorRef.current = null;
         setNativeFaceDetectorAvailable(false);
       }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const captureRedactedSampleFrame = useCallback((): string | null => {
+    const srcCanvas = canvasRef.current;
+    if (!srcCanvas) return null;
+
+    try {
+      if (!sampleCanvasRef.current) {
+        const sc = document.createElement("canvas");
+        sc.width = SAMPLE_W;
+        sc.height = SAMPLE_H;
+        sampleCanvasRef.current = sc;
+      }
+      const sc = sampleCanvasRef.current;
+      const scCtx = sc.getContext("2d");
+      if (!scCtx) return null;
+
+      scCtx.drawImage(srcCanvas, 0, 0, SAMPLE_W, SAMPLE_H);
+      return sc.toDataURL("image/jpeg", SAMPLE_JPEG_QUALITY);
+    } catch {
+      return null;
     }
   }, []);
 
@@ -885,6 +980,23 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       );
       ctx.restore();
 
+      // Sample up to 4 small redacted JPEG frames (384x216) for AI chore verification
+      if (
+        isRecordingRef.current &&
+        sampledFramesRef.current.length < MAX_SAMPLED_FRAMES
+      ) {
+        const recElapsedSec =
+          (performance.now() - recordStartMsRef.current) / 1000;
+        if (recElapsedSec >= nextSampleSecRef.current) {
+          const snapshot = captureRedactedSampleFrame();
+          if (snapshot) {
+            sampledFramesRef.current = [...sampledFramesRef.current, snapshot];
+            setSampledFrames(sampledFramesRef.current);
+          }
+          nextSampleSecRef.current = recElapsedSec + 2.0;
+        }
+      }
+
       rafRef.current = requestAnimationFrame(renderFrame);
     };
 
@@ -896,7 +1008,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         rafRef.current = null;
       }
     };
-  }, [task.category]);
+  }, [task.category, captureRedactedSampleFrame]);
 
   // Recording elapsed timer
   useEffect(() => {
@@ -940,11 +1052,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     }
     setRecordedBlob(null);
     setRecordedUrl(null);
+    setSampledFrames([]);
+    setAiVerification(null);
     setEncryptionResult(null);
     setEncryptionError(null);
     setSubmittedRecord(null);
 
     chunksRef.current = [];
+    sampledFramesRef.current = [];
+    nextSampleSecRef.current = 0.8;
+    finalSnapshotTakenRef.current = false;
     motionAccumulatorRef.current = { sum: 0, count: 0, max: 0 };
     maxRedactedDuringRecRef.current = faceRedactionEnabled
       ? Math.max(1, redactedRegionsCount)
@@ -973,6 +1090,15 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     };
 
     recorder.onstop = () => {
+      if (!finalSnapshotTakenRef.current && sampledFramesRef.current.length < 2) {
+        finalSnapshotTakenRef.current = true;
+        const finalSnap = captureRedactedSampleFrame();
+        if (finalSnap) {
+          sampledFramesRef.current = [...sampledFramesRef.current, finalSnap];
+          setSampledFrames(sampledFramesRef.current);
+        }
+      }
+
       const finalDuration = Math.max(
         0.5,
         (performance.now() - recordStartMsRef.current) / 1000
@@ -1006,6 +1132,14 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   };
 
   const stopRecording = () => {
+    if (!finalSnapshotTakenRef.current && sampledFramesRef.current.length < 2) {
+      finalSnapshotTakenRef.current = true;
+      const finalSnap = captureRedactedSampleFrame();
+      if (finalSnap) {
+        sampledFramesRef.current = [...sampledFramesRef.current, finalSnap];
+        setSampledFrames(sampledFramesRef.current);
+      }
+    }
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     }
@@ -1015,6 +1149,10 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     if (recordedUrl) {
       URL.revokeObjectURL(recordedUrl);
     }
+    sampledFramesRef.current = [];
+    finalSnapshotTakenRef.current = false;
+    setSampledFrames([]);
+    setAiVerification(null);
     setRecordedBlob(null);
     setRecordedUrl(null);
     setRecordedDurationSec(0);
@@ -1051,8 +1189,58 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     setIsEncrypting(true);
     setEncryptionError(null);
     try {
-      const result = await encryptVideoBlob(recordedBlob);
-      setEncryptionResult(result);
+      let framesToVerify = sampledFramesRef.current;
+      if (framesToVerify.length === 0) {
+        const fallbackSnap = captureRedactedSampleFrame();
+        if (fallbackSnap) {
+          framesToVerify = [fallbackSnap];
+          sampledFramesRef.current = framesToVerify;
+          setSampledFrames(framesToVerify);
+        }
+      }
+
+      const verifyPromise: Promise<AiVerificationResult> = fetch(
+        "/api/verify-clip",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            taskTitle: task.title,
+            taskDescription: task.description,
+            category: task.category,
+            durationSec: recordedDurationSec,
+            motionScore: recordedMotionScore,
+            redactedRegionsCount: recordedRedactedCount,
+            frames: framesToVerify,
+            isDemoMode: inputMode === "demo",
+          }),
+        }
+      )
+        .then(async (res) => {
+          if (!res.ok) {
+            throw new Error(`AI verifier returned HTTP ${res.status}`);
+          }
+          return (await res.json()) as AiVerificationResult;
+        })
+        .catch(() => ({
+          verified: qaChecks.allPassed,
+          matchesTask: qaChecks.allPassed,
+          piiSafe: faceRedactionEnabled && audioStripped,
+          confidence: qaChecks.allPassed ? 74 : 25,
+          detectedAction: qaChecks.allPassed
+            ? `${task.category} POV manipulation`
+            : "Unverified chore sequence",
+          reason:
+            "AI verification API unreachable; evaluated via local on-device motion and redaction heuristics.",
+          mode: "heuristic_fallback" as const,
+        }));
+
+      const [encResult, aiResult] = await Promise.all([
+        encryptVideoBlob(recordedBlob),
+        verifyPromise,
+      ]);
+      setEncryptionResult(encResult);
+      setAiVerification(aiResult);
     } catch (err) {
       setEncryptionError(
         err instanceof Error
@@ -1066,11 +1254,27 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
   const handleSubmitToPayroll = async () => {
     if (!recordedBlob || !encryptionResult || isSubmitting) return;
+    if (aiVerification && !aiVerification.verified) return;
 
     setIsSubmitting(true);
     try {
+      const submissionId = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+      setSubmitStepLabel("Uploading AES-256-GCM ciphertext...");
+      let encryptedClipUrl: string | undefined;
+      try {
+        const uploaded = await uploadEncryptedClip(
+          submissionId,
+          encryptionResult.encryptedBlob
+        );
+        encryptedClipUrl = uploaded.url;
+      } catch {
+        // Proceed gracefully even if remote encrypted blob upload fails
+      }
+
       let nymRouting: SubmissionRecord["nymRouting"] | undefined;
       if (nymMixnetRouted) {
+        setSubmitStepLabel("Routing commitment via Nym Mixnet...");
         if (nymState === "idle") {
           setNymState("connecting");
         }
@@ -1119,7 +1323,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       };
 
       const record: SubmissionRecord = {
-        id: `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        id: submissionId,
         taskId: task.id,
         taskTitle: task.title,
         labAlias: task.labAlias,
@@ -1132,13 +1336,17 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         contentCommitmentSha256: encryptionResult.contentCommitmentSha256,
         encryptionIvHex: encryptionResult.encryptionIvHex,
         encryptionKeyFingerprint: encryptionResult.encryptionKeyFingerprint,
+        wrappedKeyBase64: encryptionResult.rawKeyBase64,
+        encryptedClipUrl,
         privacyChecklist,
         qa,
+        aiVerification: aiVerification ?? undefined,
         status: "pending_payout",
         nymRouting,
       };
 
-      addSubmission(record);
+      setSubmitStepLabel("Syncing commitment to shared payroll...");
+      await submitRecordToBackend(record);
       setSubmittedRecord(record);
     } finally {
       setIsSubmitting(false);
@@ -1200,6 +1408,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             <ShieldCheck className="h-3.5 w-3.5" />
             Zero-Raw-Upload Pipeline
           </span>
+          {verifierInfo && (
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-medium ${
+                getAiProviderBadge(verifierInfo.provider).classes
+              }`}
+            >
+              <Brain className="h-3.5 w-3.5" />
+              {getAiProviderBadge(verifierInfo.provider).label}
+            </span>
+          )}
           {inputMode === "camera" && cameraReady && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-950 px-3 py-1 text-zinc-300">
               {nativeFaceDetectorAvailable
@@ -1707,7 +1925,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                     {isEncrypting ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Encrypting locally with Web Crypto AES-256-GCM...
+                        Encrypting (AES-256-GCM) &amp; verifying chore with AI...
                       </>
                     ) : (
                       <>
@@ -1716,6 +1934,13 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       </>
                     )}
                   </button>
+                  {sampledFrames.length > 0 && (
+                    <p className="text-center font-mono text-[11px] text-zinc-500">
+                      {sampledFrames.length} redacted 384×216 frame
+                      {sampledFrames.length === 1 ? "" : "s"} queued for AI
+                      chore verification (zero faces included)
+                    </p>
+                  )}
                   {encryptionError && (
                     <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
                       <ShieldAlert className="h-4 w-4 shrink-0" />
@@ -1725,9 +1950,148 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                 </div>
               )}
 
-              {/* Step 2: Encryption Proof & Submit to Shielded Payroll */}
+              {/* Step 2: AI Chore Verification Card + Encryption Proof + Submit */}
               {encryptionResult && !submittedRecord && (
                 <div className="space-y-4">
+                  {/* AI Chore Verification Card */}
+                  {aiVerification && (
+                    <div
+                      className={`rounded-xl border p-4 ${
+                        aiVerification.verified
+                          ? "border-emerald-500/35 bg-emerald-950/25"
+                          : "border-red-500/40 bg-red-950/25"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Brain
+                            className={`h-4 w-4 ${
+                              aiVerification.verified
+                                ? "text-emerald-400"
+                                : "text-red-400"
+                            }`}
+                          />
+                          <span className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
+                            AI Chore Verification
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                              getAiProviderBadge(aiVerification.mode).classes
+                            }`}
+                          >
+                            {getAiProviderBadge(aiVerification.mode).label}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                              aiVerification.verified
+                                ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
+                                : "border-red-500/50 bg-red-500/20 text-red-300"
+                            }`}
+                          >
+                            {aiVerification.verified ? (
+                              <>
+                                <CheckCircle2 className="h-3 w-3" />
+                                AI VERIFIED
+                              </>
+                            ) : (
+                              <>
+                                <XCircle className="h-3 w-3" />
+                                AI REJECTED
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Redacted Frame Thumbnails Sent to AI */}
+                      {sampledFrames.length > 0 && (
+                        <div className="mt-3">
+                          <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                            <span>
+                              REDACTED FRAMES SENT TO VERIFIER (ZERO RAW FACES)
+                            </span>
+                            <span>{sampledFrames.length} frames</span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {sampledFrames.map((frameSrc, idx) => (
+                              <div
+                                key={idx}
+                                className="overflow-hidden rounded-md border border-zinc-800 bg-zinc-950"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={frameSrc}
+                                  alt={`Redacted POV frame ${idx + 1}`}
+                                  className="aspect-video w-full object-cover"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Verification Details */}
+                      <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
+                        <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
+                          <div className="text-[10px] text-zinc-500">
+                            DETECTED ACTION
+                          </div>
+                          <div className="mt-0.5 text-zinc-200">
+                            {aiVerification.detectedAction}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
+                          <div className="text-[10px] text-zinc-500">
+                            CONFIDENCE / PII CHECK
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                            <span
+                              className={
+                                aiVerification.verified
+                                  ? "font-semibold text-emerald-300"
+                                  : "font-semibold text-red-300"
+                              }
+                            >
+                              {aiVerification.confidence}%
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                aiVerification.piiSafe
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-red-500/15 text-red-300"
+                              }`}
+                            >
+                              {aiVerification.piiSafe
+                                ? "PII Safe"
+                                : "PII Risk"}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="mt-2.5 text-xs leading-relaxed text-zinc-300">
+                        {aiVerification.reason}
+                      </p>
+
+                      {!aiVerification.verified && (
+                        <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-200">
+                          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                          <span>
+                            Submission locked: please discard and re-record
+                            clearly performing{" "}
+                            <strong className="text-red-100">
+                              {task.title}
+                            </strong>{" "}
+                            with your hands visible in frame.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 font-mono text-xs">
                     <div className="mb-2 flex items-center justify-between text-emerald-400">
                       <span className="font-semibold">
@@ -1755,14 +2119,22 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
                   <button
                     type="button"
-                    disabled={isSubmitting}
+                    disabled={
+                      isSubmitting ||
+                      (aiVerification !== null && !aiVerification.verified)
+                    }
                     onClick={handleSubmitToPayroll}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
                   >
                     {isSubmitting ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        Routing commitment via Nym Mixnet...
+                        {submitStepLabel}
+                      </>
+                    ) : aiVerification !== null && !aiVerification.verified ? (
+                      <>
+                        <XCircle className="h-4 w-4" />
+                        Re-record Requested Chore to Submit
                       </>
                     ) : (
                       <>
@@ -1799,8 +2171,22 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                           {submittedRecord.payoutBnbEstimate} BNB)
                         </span>
                         .
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                        {submittedRecord.encryptedClipUrl && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300">
+                            <Upload className="h-3 w-3" />
+                            Encrypted .enc Uploaded
+                          </span>
+                        )}
+                        {submittedRecord.aiVerification && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-300">
+                            <Brain className="h-3 w-3" />
+                            AI Verified {submittedRecord.aiVerification.confidence}%
+                          </span>
+                        )}
                         {submittedRecord.nymRouting && (
-                          <span className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                          <>
                             <span
                               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
                                 submittedRecord.nymRouting.isLiveMixnet
@@ -1819,9 +2205,9 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                                 submittedRecord.nymRouting.mixnetAddress
                               )}
                             </span>
-                          </span>
+                          </>
                         )}
-                      </p>
+                      </div>
                     </div>
                   </div>
 

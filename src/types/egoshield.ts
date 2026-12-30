@@ -27,6 +27,18 @@ export interface PrivacyChecklist {
   nymMixnetRouted: boolean;
 }
 
+export type BackendStorageMode = "vercel_blob" | "local_fallback";
+
+export interface AiVerificationResult {
+  verified: boolean;
+  matchesTask: boolean;
+  piiSafe: boolean;
+  confidence: number; // 0-100
+  detectedAction: string;
+  reason: string;
+  mode: "gemini_vision" | "openai_vision" | "heuristic_fallback";
+}
+
 export interface QaMetrics {
   durationSec: number;
   motionScore: number; // 0-100
@@ -49,8 +61,11 @@ export interface SubmissionRecord {
   contentCommitmentSha256: string;
   encryptionIvHex: string;
   encryptionKeyFingerprint: string;
+  wrappedKeyBase64?: string;
+  encryptedClipUrl?: string;
   privacyChecklist: PrivacyChecklist;
   qa: QaMetrics;
+  aiVerification?: AiVerificationResult;
   status: "pending_payout" | "settled_privately";
   settlementReceiptId?: string;
   nymRouting?: {

@@ -15,9 +15,10 @@ Record first-person (POV) household chores for robotics & VLA (Vision-Language-A
    - Re-encoding through canvas automatically strips EXIF/GPS camera metadata.
    - Includes a **Demo POV Simulator** mode so reviewers without a webcam/head-mount can test the full recording → redaction → encryption → mixnet → payout flow end-to-end.
 
-2. **Client-Side Encryption & Commitment (`src/lib/crypto.ts`)**
-   - Encrypts recorded WebM clips in-browser using Web Crypto **AES-256-GCM** with a fresh 256-bit key and 12-byte IV.
-   - Generates a **SHA-256** content commitment and key fingerprint before upload.
+2. **Client-Side Encryption, AI Chore Verification & Commitment (`src/lib/crypto.ts`, `/api/verify-clip`)**
+   - Encrypts recorded WebM clips in-browser using Web Crypto **AES-256-GCM** with a fresh 256-bit key and 12-byte IV, generating a **SHA-256** content commitment and key fingerprint before upload.
+   - Samples up to 4 small JPEG frames (`384×216`) from the **already-redacted `<canvas>`** (zero raw faces ever leave the device) and verifies chore completion and PII safety via `POST /api/verify-clip` (powered by **Gemini Vision**, optional **OpenAI Vision**, or an automatic local heuristic QA fallback).
+   - Blocks payroll submission when AI verification rejects an off-task or unsafe clip.
 
 3. **Nym Mixnet Metadata Shielding (`@nymproject/sdk-full-fat`)**
    - Routes encrypted submission commitments and metadata through the **Nym Mixnet** via `@nymproject/sdk-full-fat` (`src/lib/nym-mixnet.ts`) to sever contributor IP addresses, upload timing, and device fingerprints from on-chain settlement.
@@ -25,11 +26,12 @@ Record first-person (POV) household chores for robotics & VLA (Vision-Language-A
 
 4. **AnomaPay Shielded Payouts & Selective Disclosure (`@anomaorg/anoma-app-sdk`)**
    - Integrates **`@anomaorg/anoma-app-sdk`** (`src/lib/privacy-wallet.ts`) to generate a 4-key shielded keyring (Authority, Nullifier, Discovery, Encryption keys) and a real **135-byte CRC32-checksummed AnomaPay `PayAddress`**.
-   - Connects to **BNB Smart Chain Testnet (Chain ID `97` / `0x61`)** via EIP-1193 wallets (MetaMask) to broadcast real shielded commitment transactions, with a **Shielded Demo Mode** fallback.
-   - Produces side-by-side **Public BscScan View** (pool commitment & nullifier hash only) vs. **Private Selective Disclosure Receipt** (downloadable JSON audit proof).
+   - Connects to **BNB Smart Chain Testnet (Chain ID `97` / `0x61`)** via EIP-1193 wallets (MetaMask), WalletConnect v2, or the gasless relayer to broadcast real shielded commitment transactions, with a **Shielded Demo Mode** fallback.
+   - Produces side-by-side **Public BscScan View** (pool commitment & nullifier hash only) vs. **Private Selective Disclosure Receipt** (downloadable JSON audit proof), syncing settled status back to the shared backend.
 
-5. **Confidential Lab Bounty Portal (`/labs`)**
-   - Robotics labs post confidential POV task bounties under anonymous lab aliases without revealing training priorities or budgets on-chain.
+5. **Shared Backend, Encrypted `.enc` Storage & Confidential Lab Console (`/labs`)**
+   - Persists lab bounties, submission records, and raw AES-256-GCM `.enc` ciphertexts to **Vercel Blob** (with automatic local ephemeral fallback when `BLOB_READ_WRITE_TOKEN` is unset) so bounties created in `/labs` appear immediately on contributor phones in `/tasks`.
+   - Robotics labs can inspect AI verification verdicts, download raw `.enc` ciphertext bytes, and unwrap the session key in-browser (`decryptVideoBlob`) to preview the decrypted, face-redacted, audio-free POV video directly in `/labs`.
 
 ---
 
@@ -51,5 +53,8 @@ npx vercel
 ```
 
 ### Optional Environment Variables (see `.env.example`)
+- `GEMINI_API_KEY` — Primary **AI Vision Chore Verifier** for `/api/verify-clip` (inspects redacted POV frame samples to verify chore accuracy and PII safety).
+- `OPENAI_API_KEY` — Optional secondary AI vision provider fallback if `GEMINI_API_KEY` is unset (otherwise falls back gracefully to local heuristic QA).
+- `BLOB_READ_WRITE_TOKEN` — Enables **Vercel Blob** shared storage for cross-device bounties, submissions, and encrypted `.enc` clip hosting (falls back to local ephemeral store if unset).
 - `BSC_TESTNET_RELAYER_PRIVATE_KEY` — Enables **gasless live BSC Testnet transactions** via `/api/relayer-settle` so mobile contributors with zero wallet extensions still receive live on-chain BscScan Testnet receipts.
 - `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` — Enables the **WalletConnect v2 (Reown)** QR & mobile wallet selector modal (free Project ID from [cloud.reown.com](https://cloud.reown.com)).

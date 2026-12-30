@@ -1,4 +1,5 @@
 import type {
+  BackendStorageMode,
   PovTask,
   PrivacyProtocol,
   SettlementReceipt,
@@ -285,4 +286,317 @@ export function addReceipt(receipt: SettlementReceipt): SettlementReceipt[] {
   const updated = [receipt, ...existing];
   writeStorage(STORAGE_KEYS.receipts, updated);
   return updated;
+}
+
+function isBackendStorageMode(value: unknown): value is BackendStorageMode {
+  return value === "vercel_blob" || value === "local_fallback";
+}
+
+function mergeSubmissions(
+  serverSubmissions: SubmissionRecord[],
+  localSubmissions: SubmissionRecord[]
+): SubmissionRecord[] {
+  const byId = new Map<string, SubmissionRecord>();
+  for (const sub of localSubmissions) {
+    byId.set(sub.id, sub);
+  }
+  for (const sub of serverSubmissions) {
+    byId.set(sub.id, sub);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+  );
+}
+
+export async function fetchTasksFromBackend(): Promise<{
+  tasks: PovTask[];
+  storageMode: BackendStorageMode;
+}> {
+  try {
+    const response = await fetch("/api/tasks", { cache: "no-store" });
+    if (!response.ok) {
+      throw new Error(`GET /api/tasks failed with status ${response.status}`);
+    }
+    const payload = (await response.json()) as {
+      tasks?: unknown;
+      storageMode?: unknown;
+    };
+    if (!Array.isArray(payload.tasks)) {
+      throw new Error("Malformed tasks payload from backend.");
+    }
+
+    const storageMode: BackendStorageMode = isBackendStorageMode(
+      payload.storageMode
+    )
+      ? payload.storageMode
+      : "local_fallback";
+
+    const serverTasks = (payload.tasks as PovTask[]).map((task) => ({
+      ...task,
+      privacyProtocol: normalizePrivacyProtocol(task.privacyProtocol),
+    }));
+
+    const serverIds = new Set(serverTasks.map((t) => t.id));
+    const defaultIds = new Set(DEFAULT_TASKS.map((t) => t.id));
+    const localOnlyCustom = loadTasks().filter(
+      (t) => !serverIds.has(t.id) && !defaultIds.has(t.id)
+    );
+
+    const merged = [...localOnlyCustom, ...serverTasks];
+    writeStorage(STORAGE_KEYS.tasks, merged);
+    return { tasks: merged, storageMode };
+  } catch {
+    return { tasks: loadTasks(), storageMode: "local_fallback" };
+  }
+}
+
+export async function fetchTaskByIdFromBackend(
+  id: string
+): Promise<PovTask | undefined> {
+  const { tasks } = await fetchTasksFromBackend();
+  return tasks.find((task) => task.id === id) ?? getTaskById(id);
+}
+
+export async function createTaskOnBackend(
+  task: Omit<
+    PovTask,
+    "id" | "completedMinutes" | "escrowCommitment" | "createdAt"
+  >
+): Promise<{ task: PovTask; storageMode: BackendStorageMode }> {
+  try {
+    const response = await fetch("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(task),
+    });
+    if (!response.ok) {
+      throw new Error(`POST /api/tasks failed with status ${response.status}`);
+    }
+    const payload = (await response.json()) as {
+      task?: PovTask;
+      storageMode?: unknown;
+    };
+    if (!payload.task || typeof payload.task.id !== "string") {
+      throw new Error("Malformed task response from backend.");
+    }
+
+    const createdTask: PovTask = {
+      ...payload.task,
+      privacyProtocol: normalizePrivacyProtocol(payload.task.privacyProtocol),
+    };
+    const storageMode: BackendStorageMode = isBackendStorageMode(
+      payload.storageMode
+    )
+      ? payload.storageMode
+      : "local_fallback";
+
+    const existing = loadTasks().filter((t) => t.id !== createdTask.id);
+    writeStorage(STORAGE_KEYS.tasks, [createdTask, ...existing]);
+    return { task: createdTask, storageMode };
+  } catch {
+    const localTask = saveCustomTask(task);
+    return { task: localTask, storageMode: "local_fallback" };
+  }
+}
+
+export async function fetchSubmissionsFromBackend(): Promise<{
+  submissions: SubmissionRecord[];
+  storageMode: BackendStorageMode;
+}> {
+  try {
+    const response = await fetch("/api/submissions", { cache: "no-store" });
+    if (!response.ok) {
+      throw new Error(
+        `GET /api/submissions failed with status ${response.status}`
+      );
+    }
+    const payload = (await response.json()) as {
+      submissions?: unknown;
+      storageMode?: unknown;
+    };
+    if (!Array.isArray(payload.submissions)) {
+      throw new Error("Malformed submissions payload from backend.");
+    }
+
+    const storageMode: BackendStorageMode = isBackendStorageMode(
+      payload.storageMode
+    )
+      ? payload.storageMode
+      : "local_fallback";
+
+    const merged = mergeSubmissions(
+      payload.submissions as SubmissionRecord[],
+      loadSubmissions()
+    );
+    writeStorage(STORAGE_KEYS.submissions, merged);
+    return { submissions: merged, storageMode };
+  } catch {
+    return { submissions: loadSubmissions(), storageMode: "local_fallback" };
+  }
+}
+
+export async function uploadEncryptedClip(
+  submissionId: string,
+  encryptedBlob: Blob
+): Promise<{
+  url: string;
+  sizeBytes: number;
+  storageMode: BackendStorageMode;
+}> {
+  const formData = new FormData();
+  formData.append("submissionId", submissionId);
+  formData.append("file", encryptedBlob, `${submissionId}.enc`);
+
+  const response = await fetch("/api/clips", {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let errorMessage = `Encrypted clip upload failed with status ${response.status}.`;
+    try {
+      const errorPayload = (await response.json()) as { error?: unknown };
+      if (typeof errorPayload.error === "string" && errorPayload.error.trim()) {
+        errorMessage = errorPayload.error;
+      }
+    } catch {
+      // Keep default status message
+    }
+    throw new Error(errorMessage);
+  }
+
+  const payload = (await response.json()) as {
+    url?: unknown;
+    sizeBytes?: unknown;
+    storageMode?: unknown;
+  };
+
+  if (typeof payload.url !== "string" || typeof payload.sizeBytes !== "number") {
+    throw new Error("Malformed upload response from /api/clips.");
+  }
+
+  const storageMode: BackendStorageMode = isBackendStorageMode(
+    payload.storageMode
+  )
+    ? payload.storageMode
+    : "local_fallback";
+
+  return {
+    url: payload.url,
+    sizeBytes: payload.sizeBytes,
+    storageMode,
+  };
+}
+
+export async function submitRecordToBackend(
+  sub: SubmissionRecord
+): Promise<{
+  submissions: SubmissionRecord[];
+  storageMode: BackendStorageMode;
+}> {
+  const localBefore = loadSubmissions();
+  const existedLocally = localBefore.some((item) => item.id === sub.id);
+
+  try {
+    const response = await fetch("/api/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(sub),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `POST /api/submissions failed with status ${response.status}`
+      );
+    }
+
+    const payload = (await response.json()) as {
+      submissions?: unknown;
+      storageMode?: unknown;
+    };
+    if (!Array.isArray(payload.submissions)) {
+      throw new Error("Malformed submissions response from backend.");
+    }
+
+    const storageMode: BackendStorageMode = isBackendStorageMode(
+      payload.storageMode
+    )
+      ? payload.storageMode
+      : "local_fallback";
+
+    const merged = mergeSubmissions(
+      payload.submissions as SubmissionRecord[],
+      localBefore
+    );
+    writeStorage(STORAGE_KEYS.submissions, merged);
+
+    if (!existedLocally) {
+      const tasks = loadTasks();
+      const taskIndex = tasks.findIndex((t) => t.id === sub.taskId);
+      if (taskIndex !== -1) {
+        const addedMin = Number((sub.durationSec / 60).toFixed(2));
+        tasks[taskIndex] = {
+          ...tasks[taskIndex],
+          completedMinutes: Number(
+            (tasks[taskIndex].completedMinutes + addedMin).toFixed(2)
+          ),
+        };
+        writeStorage(STORAGE_KEYS.tasks, tasks);
+      }
+    }
+
+    return { submissions: merged, storageMode };
+  } catch {
+    const updated = addSubmission(sub);
+    return { submissions: updated, storageMode: "local_fallback" };
+  }
+}
+
+export async function syncSettledSubmissionsToBackend(
+  submissionIds: string[],
+  receipt: SettlementReceipt
+): Promise<SubmissionRecord[]> {
+  const localUpdated = markSubmissionsSettled(submissionIds, receipt);
+  if (submissionIds.length === 0) {
+    return localUpdated;
+  }
+
+  try {
+    const response = await fetch("/api/submissions", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        submissionIds,
+        receiptId: receipt.id,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `PATCH /api/submissions failed with status ${response.status}`
+      );
+    }
+
+    const payload = (await response.json()) as { submissions?: unknown };
+    if (!Array.isArray(payload.submissions)) {
+      throw new Error("Malformed submissions response from backend.");
+    }
+
+    const settledIdSet = new Set(submissionIds);
+    const merged = mergeSubmissions(
+      payload.submissions as SubmissionRecord[],
+      localUpdated
+    ).map((sub) =>
+      settledIdSet.has(sub.id)
+        ? {
+            ...sub,
+            status: "settled_privately" as const,
+            settlementReceiptId: receipt.id,
+          }
+        : sub
+    );
+
+    writeStorage(STORAGE_KEYS.submissions, merged);
+    return merged;
+  } catch {
+    return localUpdated;
+  }
 }
