@@ -172,7 +172,7 @@ export default function HomePage() {
                   <ArrowRight className="h-4 w-4" />
                 </Link>
                 <Link
-                  href="/record/task-laundry-01"
+                  href="/record/task_laundry_01"
                   className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950/70 px-4 py-3 text-sm font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
                 >
                   <Camera className="h-4 w-4 text-emerald-400" />

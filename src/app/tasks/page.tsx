@@ -23,13 +23,8 @@ const CATEGORIES: Array<"All" | TaskCategory> = [
   "Cleaning",
 ];
 
-function protocolBadgeClasses(protocol: PrivacyProtocol): string {
-  switch (protocol) {
-    case "AnomaPay Shielded":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
-    case "Nym + AnomaPay":
-      return "border-cyan-500/30 bg-cyan-500/10 text-cyan-300";
-  }
+function protocolBadgeClasses(_protocol: PrivacyProtocol): string {
+  return "border-cyan-500/30 bg-cyan-500/10 text-cyan-300";
 }
 
 export default function TasksPage() {
@@ -76,10 +71,10 @@ export default function TasksPage() {
         </div>
 
         <Link
-          href="/labs"
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/80 px-4 py-2.5 text-xs font-semibold text-zinc-200 transition hover:border-amber-500/40 hover:text-amber-200"
+          href="/payouts"
+          className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
         >
-          <span>Robotics Lab? Post a Confidential Bounty</span>
+          <span>View Private Payouts</span>
           <ArrowRight className="h-3.5 w-3.5" />
         </Link>
       </div>

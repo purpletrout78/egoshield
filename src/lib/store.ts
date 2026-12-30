@@ -34,7 +34,7 @@ export const DEFAULT_TASKS: PovTask[] = [
       "Avoid mirrors, reflective screens, or family photos in the background.",
       "Maintain steady overhead or natural daylight without harsh backlight.",
     ],
-    privacyProtocol: "AnomaPay Shielded",
+    privacyProtocol: "Nym + AnomaPay",
     escrowCommitment:
       "0x7f4c9a1e3b28d6f052c4a8e91d3b70f4a6c2e8d19b5f3a7c0e4d8b2a6f1c9e30",
     createdAt: "2026-03-10T14:00:00.000Z",
@@ -78,7 +78,7 @@ export const DEFAULT_TASKS: PovTask[] = [
       "Turn receipts or address labels face-down before starting capture.",
       "Use natural grasping motions—no need to slow down artificially.",
     ],
-    privacyProtocol: "AnomaPay Shielded",
+    privacyProtocol: "Nym + AnomaPay",
     escrowCommitment:
       "0x9e1b3d5f7a2c4e608b1d3f5a7c9e204b6d8f1a3c5e709b2d4f6a8c0e2b4d6f82",
     createdAt: "2026-03-12T11:15:00.000Z",
@@ -144,7 +144,7 @@ export const DEFAULT_TASKS: PovTask[] = [
       "Avoid reflective kettle surfaces pointing directly at your face.",
       "Complete at least two sequential steps (e.g., brew + pour + stir).",
     ],
-    privacyProtocol: "AnomaPay Shielded",
+    privacyProtocol: "Nym + AnomaPay",
     escrowCommitment:
       "0x1b3d5f7a9c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b9d1f3a5c7e9b05",
     createdAt: "2026-03-15T08:10:00.000Z",
@@ -177,10 +177,7 @@ function writeStorage<T>(key: string, value: T): void {
   }
 }
 
-function normalizePrivacyProtocol(protocol: unknown): PrivacyProtocol {
-  if (protocol === "AnomaPay Shielded" || protocol === "Nym + AnomaPay") {
-    return protocol;
-  }
+function normalizePrivacyProtocol(_protocol: unknown): PrivacyProtocol {
   return "Nym + AnomaPay";
 }
 

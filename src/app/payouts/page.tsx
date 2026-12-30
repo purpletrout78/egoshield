@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Network,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -32,21 +34,23 @@ import {
 import {
   BSC_TESTNET_CONFIG,
   connectBscTestnetWallet,
+  discoverInjectedWallets,
   executeShieldedSettlement,
   generateShieldedKeyring,
+  getActiveWalletProvider,
   isValidPayAddress,
+  readWalletBalance,
+  switchToBscTestnet,
+  type ConnectedBscWallet,
+  type DiscoveredWallet,
 } from "@/lib/privacy-wallet";
 import type {
-  PrivacyProtocol,
   SettlementReceipt,
   ShieldedKeyring,
   SubmissionRecord,
 } from "@/types/egoshield";
 
-const PROTOCOL_OPTIONS: PrivacyProtocol[] = [
-  "AnomaPay Shielded",
-  "Nym + AnomaPay",
-];
+const DEFAULT_PRIVACY_PROTOCOL = "Nym + AnomaPay" as const;
 
 function truncateHash(hash: string, start = 10, end = 8): string {
   if (hash.length <= start + end + 3) return hash;
@@ -59,20 +63,15 @@ export default function PayoutsPage() {
   const [copiedKey, setCopiedKey] = useState<boolean>(false);
   const [generatingKeyring, setGeneratingKeyring] = useState<boolean>(false);
 
-  const [walletState, setWalletState] = useState<{
-    address: string;
-    chainId: number;
-    isInjected: boolean;
-    balanceBnb: string;
-  } | null>(null);
-  const [connectingWallet, setConnectingWallet] = useState<boolean>(false);
+  const [discoveredWallets, setDiscoveredWallets] = useState<DiscoveredWallet[]>([]);
+  const [walletState, setWalletState] = useState<ConnectedBscWallet | null>(null);
+  const [connectingWalletId, setConnectingWalletId] = useState<string | null>(null);
+  const [switchingChain, setSwitchingChain] = useState<boolean>(false);
   const [walletError, setWalletError] = useState<string | null>(null);
   const [demoMode, setDemoMode] = useState<boolean>(true);
 
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [receipts, setReceipts] = useState<SettlementReceipt[]>([]);
-  const [selectedProtocol, setSelectedProtocol] =
-    useState<PrivacyProtocol>("AnomaPay Shielded");
   const [settling, setSettling] = useState<boolean>(false);
   const [settleError, setSettleError] = useState<string | null>(null);
   const [settleSuccessId, setSettleSuccessId] = useState<string | null>(null);
@@ -96,7 +95,65 @@ export default function PayoutsPage() {
 
     setSubmissions(loadSubmissions());
     setReceipts(loadReceipts());
+
+    void discoverInjectedWallets().then((wallets) => {
+      setDiscoveredWallets(wallets);
+    });
   }, []);
+
+  // Keep connected wallet synced with live MetaMask / EIP-1193 chain & account changes
+  useEffect(() => {
+    if (!walletState?.isInjected) return;
+    const provider = getActiveWalletProvider();
+    if (!provider?.on || !provider?.removeListener) return;
+
+    const onChainChanged = (chainIdHex: unknown) => {
+      const nextChainId =
+        typeof chainIdHex === "string" ? parseInt(chainIdHex, 16) : 0;
+      const isCorrect = nextChainId === BSC_TESTNET_CONFIG.chainId;
+      setWalletState((prev) =>
+        prev
+          ? {
+              ...prev,
+              chainId: nextChainId,
+              isCorrectChain: isCorrect,
+              switchWarning: isCorrect
+                ? undefined
+                : `Connected to Chain ID ${nextChainId}. Switch to BNB Smart Chain Testnet (97).`,
+            }
+          : null
+      );
+      if (walletState.address) {
+        void readWalletBalance(walletState.address, provider).then((bal) => {
+          setWalletState((prev) => (prev ? { ...prev, balanceBnb: bal } : null));
+        });
+      }
+    };
+
+    const onAccountsChanged = (accountsVal: unknown) => {
+      const accounts = Array.isArray(accountsVal) ? (accountsVal as string[]) : [];
+      if (accounts.length === 0) {
+        setWalletState(null);
+        setDemoMode(true);
+        return;
+      }
+      const nextAddress = accounts[0];
+      setWalletState((prev) =>
+        prev ? { ...prev, address: nextAddress } : null
+      );
+      void readWalletBalance(nextAddress, provider).then((bal) => {
+        setWalletState((prev) => (prev ? { ...prev, balanceBnb: bal } : null));
+      });
+    };
+
+    provider.on("chainChanged", onChainChanged);
+    provider.on("accountsChanged", onAccountsChanged);
+
+    return () => {
+      provider.removeListener?.("chainChanged", onChainChanged);
+      provider.removeListener?.("accountsChanged", onAccountsChanged);
+    };
+  }, [walletState?.isInjected, walletState?.address]);
 
   const pendingSubmissions = useMemo(
     () => submissions.filter((s) => s.status === "pending_payout"),
@@ -139,21 +196,53 @@ export default function PayoutsPage() {
     }
   };
 
-  const handleConnectWallet = async () => {
+  const handleConnectWallet = async (wallet?: DiscoveredWallet) => {
     setWalletError(null);
-    setConnectingWallet(true);
+    setConnectingWalletId(wallet?.id ?? "default");
     try {
-      const connected = await connectBscTestnetWallet();
+      const connected = await connectBscTestnetWallet(wallet ?? null);
       setWalletState(connected);
       if (connected.isInjected) {
         setDemoMode(false);
+      }
+      if (connected.switchWarning) {
+        setWalletError(connected.switchWarning);
       }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Could not connect wallet.";
       setWalletError(msg);
     } finally {
-      setConnectingWallet(false);
+      setConnectingWalletId(null);
+    }
+  };
+
+  const handleSwitchChain = async () => {
+    setWalletError(null);
+    setSwitchingChain(true);
+    try {
+      const provider = getActiveWalletProvider();
+      const result = await switchToBscTestnet(provider);
+      if (result.switched) {
+        const balanceBnb = walletState?.address
+          ? await readWalletBalance(walletState.address, provider)
+          : "0.0000";
+        setWalletState((prev) =>
+          prev
+            ? {
+                ...prev,
+                chainId: result.chainId,
+                isCorrectChain: true,
+                balanceBnb,
+                switchWarning: undefined,
+              }
+            : null
+        );
+      } else if (result.error) {
+        setWalletError(result.error);
+      }
+    } finally {
+      setSwitchingChain(false);
     }
   };
 
@@ -174,7 +263,7 @@ export default function PayoutsPage() {
       const receipt = await executeShieldedSettlement({
         submissions: pendingSubmissions,
         recipientPayAddress: keyring.payAddress,
-        protocol: selectedProtocol,
+        protocol: DEFAULT_PRIVACY_PROTOCOL,
         useLiveWallet: !demoMode && Boolean(walletState?.isInjected),
         connectedAddress: walletState?.address ?? null,
       });
@@ -220,15 +309,15 @@ export default function PayoutsPage() {
       <div className="border-b border-zinc-800 pb-8">
         <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-xs text-amber-300">
           <Lock className="h-3.5 w-3.5" />
-          <span>BNB Smart Chain Testnet · Shielded Payouts</span>
+          <span>BNB Smart Chain Testnet · Nym + AnomaPay Shielded</span>
         </div>
         <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-100">
           Private Payouts &amp; Shielded Wallet
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-zinc-400">
-          Claim earnings from your redacted POV clips into a 4-key shielded
-          PayAddress. Public block explorers see only a commitment and nullifier
-          hash—never your identity, home video, or payout breakdown.
+          Claim earnings from your redacted POV clips into a 4-key AnomaPay
+          shielded PayAddress. Public block explorers see only a commitment and
+          nullifier hash—never your identity, home video, or payout breakdown.
         </p>
       </div>
 
@@ -261,7 +350,7 @@ export default function PayoutsPage() {
                 className={`h-3.5 w-3.5 ${generatingKeyring ? "animate-spin" : ""}`}
               />
               <span>
-                {keyring ? "Rotate Keyring" : "Generate 4-Key Shielded Keyring"}
+                {keyring ? "Rotate Keyring" : "Generate Keyring"}
               </span>
             </button>
           </div>
@@ -351,7 +440,7 @@ export default function PayoutsPage() {
           ) : (
             <div className="mt-5 flex items-center gap-2 text-xs text-zinc-400">
               <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-              <span>Generating shielded keyring in browser WebCrypto...</span>
+              <span>Generating AnomaPay shielded keyring...</span>
             </div>
           )}
         </section>
@@ -390,19 +479,46 @@ export default function PayoutsPage() {
           <div className="mt-5 space-y-3">
             {walletState ? (
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-mono text-zinc-500">
-                    {walletState.isInjected
-                      ? "Connected MetaMask / Injected"
-                      : "Simulated Relayer Signer"}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-mono text-zinc-400">
+                    {walletState.walletName}
                   </span>
-                  <span className="font-mono text-emerald-400">
-                    {walletState.balanceBnb} tBNB
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                        walletState.isCorrectChain
+                          ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+                          : "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
+                      }`}
+                    >
+                      {walletState.isCorrectChain
+                        ? "BSC Testnet (97)"
+                        : `Wrong Chain (${walletState.chainId})`}
+                    </span>
+                    <span className="font-mono text-emerald-400">
+                      {walletState.balanceBnb} tBNB
+                    </span>
+                  </div>
                 </div>
                 <p className="mt-1.5 truncate font-mono text-xs text-zinc-200">
                   {walletState.address}
                 </p>
+
+                {!walletState.isCorrectChain && (
+                  <button
+                    type="button"
+                    onClick={handleSwitchChain}
+                    disabled={switchingChain}
+                    className="mt-3 inline-flex items-center gap-2 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {switchingChain ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                    )}
+                    <span>Switch to BNB Smart Chain Testnet (Chain 97)</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3.5 text-xs text-zinc-400">
@@ -410,12 +526,13 @@ export default function PayoutsPage() {
                   <span>
                     <strong className="text-amber-300">Shielded Demo Mode</strong>{" "}
                     is active so you can test the full settlement &amp; selective
-                    disclosure flow without MetaMask or tBNB gas.
+                    disclosure flow without a wallet, or connect below to switch
+                    automatically to BNB Smart Chain Testnet (Chain 97).
                   </span>
                 ) : (
                   <span>
-                    Connect MetaMask to submit a live shielded commitment
-                    transaction on BNB Smart Chain Testnet.
+                    Connect your Web3 wallet below—it will automatically add &amp;
+                    switch to BNB Smart Chain Testnet (Chain ID 97).
                   </span>
                 )}
               </div>
@@ -427,22 +544,40 @@ export default function PayoutsPage() {
               </p>
             )}
 
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={handleConnectWallet}
-                disabled={connectingWallet}
-                className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
-              >
-                {connectingWallet ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Wallet className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {walletState ? "Reconnect BSC Testnet" : "Connect MetaMask (BSC Testnet)"}
-                </span>
-              </button>
+            {/* EIP-6963 Multi-Wallet Buttons (avoids window.ethereum conflicts) */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {discoveredWallets.length > 0 ? (
+                discoveredWallets.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => handleConnectWallet(w)}
+                    disabled={connectingWalletId !== null}
+                    className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                  >
+                    {connectingWalletId === w.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Wallet className="h-3.5 w-3.5" />
+                    )}
+                    <span>Connect {w.name}</span>
+                  </button>
+                ))
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleConnectWallet()}
+                  disabled={connectingWalletId !== null}
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  {connectingWalletId !== null ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wallet className="h-3.5 w-3.5" />
+                  )}
+                  <span>Connect Wallet (BSC Testnet)</span>
+                </button>
+              )}
 
               <a
                 href={BSC_TESTNET_CONFIG.explorerUrl}
@@ -552,26 +687,14 @@ export default function PayoutsPage() {
               ))}
             </div>
 
-            {/* Protocol Selector + Settle CTA */}
+            {/* Unified Always-On Privacy Stack + Settle CTA */}
             <div className="mt-5 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs text-zinc-500">
-                  Privacy Rail:
+              <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 font-mono text-xs text-emerald-300">
+                <Network className="h-3.5 w-3.5 text-cyan-300" />
+                <span>
+                  Privacy Stack: <strong>Nym Mixnet + AnomaPay Shielded</strong>{" "}
+                  (Always On)
                 </span>
-                {PROTOCOL_OPTIONS.map((proto) => (
-                  <button
-                    key={proto}
-                    type="button"
-                    onClick={() => setSelectedProtocol(proto)}
-                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition ${
-                      selectedProtocol === proto
-                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                    }`}
-                  >
-                    {proto}
-                  </button>
-                ))}
               </div>
 
               <button

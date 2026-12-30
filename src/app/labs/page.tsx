@@ -28,10 +28,7 @@ const CATEGORIES: TaskCategory[] = [
   "Cleaning",
 ];
 
-const PROTOCOLS: PrivacyProtocol[] = [
-  "AnomaPay Shielded",
-  "Nym + AnomaPay",
-];
+const DEFAULT_PRIVACY_PROTOCOL: PrivacyProtocol = "Nym + AnomaPay";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -45,8 +42,6 @@ export default function LabsPage() {
   const [labAlias, setLabAlias] = useState<string>("Confidential Lab #09");
   const [ratePerMinUsd, setRatePerMinUsd] = useState<string>("3.50");
   const [targetMinutes, setTargetMinutes] = useState<string>("120");
-  const [privacyProtocol, setPrivacyProtocol] =
-    useState<PrivacyProtocol>("AnomaPay Shielded");
   const [description, setDescription] = useState<string>("");
   const [framingGuidelinesText, setFramingGuidelinesText] = useState<string>(
     "Keep both hands visible in frame\nAvoid reflective surfaces and screens\nMaintain natural chore cadence"
@@ -101,7 +96,7 @@ export default function LabsPage() {
         guidelines.length > 0
           ? guidelines
           : ["Keep hands centered in POV frame"],
-      privacyProtocol,
+      privacyProtocol: DEFAULT_PRIVACY_PROTOCOL,
     });
 
     setCreatedTask(saved);
@@ -229,21 +224,12 @@ export default function LabsPage() {
 
             <div>
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Privacy Protocol
+                Privacy Stack
               </label>
-              <select
-                value={privacyProtocol}
-                onChange={(e) =>
-                  setPrivacyProtocol(e.target.value as PrivacyProtocol)
-                }
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
-              >
-                {PROTOCOLS.map((proto) => (
-                  <option key={proto} value={proto}>
-                    {proto}
-                  </option>
-                ))}
-              </select>
+              <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 font-mono text-xs text-emerald-300">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>Nym + AnomaPay (Always On)</span>
+              </div>
             </div>
           </div>
 
