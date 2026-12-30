@@ -1,0 +1,773 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Wallet,
+} from "lucide-react";
+import {
+  BNB_USD_RATE,
+  addReceipt,
+  loadKeyring,
+  loadReceipts,
+  loadSubmissions,
+  markSubmissionsSettled,
+  saveKeyring,
+} from "@/lib/store";
+import {
+  BSC_TESTNET_CONFIG,
+  connectBscTestnetWallet,
+  executeShieldedSettlement,
+  generateShieldedKeyring,
+  isValidPayAddress,
+} from "@/lib/privacy-wallet";
+import type {
+  PrivacyProtocol,
+  SettlementReceipt,
+  ShieldedKeyring,
+  SubmissionRecord,
+} from "@/types/egoshield";
+
+const PROTOCOL_OPTIONS: PrivacyProtocol[] = [
+  "AnomaPay Shielded",
+  "Nym + AnomaPay",
+];
+
+function truncateHash(hash: string, start = 10, end = 8): string {
+  if (hash.length <= start + end + 3) return hash;
+  return `${hash.slice(0, start)}...${hash.slice(-end)}`;
+}
+
+export default function PayoutsPage() {
+  const [keyring, setKeyring] = useState<ShieldedKeyring | null>(null);
+  const [showKeys, setShowKeys] = useState<boolean>(false);
+  const [copiedKey, setCopiedKey] = useState<boolean>(false);
+  const [generatingKeyring, setGeneratingKeyring] = useState<boolean>(false);
+
+  const [walletState, setWalletState] = useState<{
+    address: string;
+    chainId: number;
+    isInjected: boolean;
+    balanceBnb: string;
+  } | null>(null);
+  const [connectingWallet, setConnectingWallet] = useState<boolean>(false);
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const [demoMode, setDemoMode] = useState<boolean>(true);
+
+  const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [receipts, setReceipts] = useState<SettlementReceipt[]>([]);
+  const [selectedProtocol, setSelectedProtocol] =
+    useState<PrivacyProtocol>("AnomaPay Shielded");
+  const [settling, setSettling] = useState<boolean>(false);
+  const [settleError, setSettleError] = useState<string | null>(null);
+  const [settleSuccessId, setSettleSuccessId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const existingKeyring = loadKeyring();
+    if (existingKeyring) {
+      setKeyring(existingKeyring);
+    } else {
+      void (async () => {
+        setGeneratingKeyring(true);
+        try {
+          const fresh = await generateShieldedKeyring();
+          saveKeyring(fresh);
+          setKeyring(fresh);
+        } finally {
+          setGeneratingKeyring(false);
+        }
+      })();
+    }
+
+    setSubmissions(loadSubmissions());
+    setReceipts(loadReceipts());
+  }, []);
+
+  const pendingSubmissions = useMemo(
+    () => submissions.filter((s) => s.status === "pending_payout"),
+    [submissions]
+  );
+
+  const totalPendingUsd = useMemo(
+    () => pendingSubmissions.reduce((sum, s) => sum + s.payoutUsd, 0),
+    [pendingSubmissions]
+  );
+
+  const totalPendingBnb = useMemo(
+    () =>
+      pendingSubmissions.reduce(
+        (sum, s) => sum + (s.payoutBnbEstimate || s.payoutUsd / BNB_USD_RATE),
+        0
+      ),
+    [pendingSubmissions]
+  );
+
+  const handleRegenerateKeyring = async () => {
+    setGeneratingKeyring(true);
+    try {
+      const fresh = await generateShieldedKeyring();
+      saveKeyring(fresh);
+      setKeyring(fresh);
+    } finally {
+      setGeneratingKeyring(false);
+    }
+  };
+
+  const handleCopyPayAddress = async () => {
+    if (!keyring) return;
+    try {
+      await navigator.clipboard.writeText(keyring.payAddress);
+      setCopiedKey(true);
+      setTimeout(() => setCopiedKey(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  const handleConnectWallet = async () => {
+    setWalletError(null);
+    setConnectingWallet(true);
+    try {
+      const connected = await connectBscTestnetWallet();
+      setWalletState(connected);
+      if (connected.isInjected) {
+        setDemoMode(false);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not connect wallet.";
+      setWalletError(msg);
+    } finally {
+      setConnectingWallet(false);
+    }
+  };
+
+  const handleSettlePrivately = async () => {
+    if (!keyring || !isValidPayAddress(keyring.payAddress)) {
+      setSettleError("Generate a valid shielded PayAddress first.");
+      return;
+    }
+    if (pendingSubmissions.length === 0) {
+      setSettleError("No pending POV submissions available to settle.");
+      return;
+    }
+
+    setSettleError(null);
+    setSettleSuccessId(null);
+    setSettling(true);
+    try {
+      const receipt = await executeShieldedSettlement({
+        submissions: pendingSubmissions,
+        recipientPayAddress: keyring.payAddress,
+        protocol: selectedProtocol,
+        useLiveWallet: !demoMode && Boolean(walletState?.isInjected),
+        connectedAddress: walletState?.address ?? null,
+      });
+
+      const updatedSubs = markSubmissionsSettled(
+        pendingSubmissions.map((s) => s.id),
+        receipt
+      );
+      const updatedReceipts = addReceipt(receipt);
+      setSubmissions(updatedSubs);
+      setReceipts(updatedReceipts);
+      setSettleSuccessId(receipt.id);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Shielded settlement failed.";
+      setSettleError(msg);
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const handleDownloadAuditProof = (receipt: SettlementReceipt) => {
+    const payload = {
+      schema: "egoshield.selective-disclosure.v1",
+      generatedAt: new Date().toISOString(),
+      receipt,
+      note: "Private selective disclosure proof for contributor tax/compliance verification. Public BscScan observers only see poolCommitment and nullifierHash.",
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `egoshield-audit-proof-${receipt.id}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+      {/* Header */}
+      <div className="border-b border-zinc-800 pb-8">
+        <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-xs text-amber-300">
+          <Lock className="h-3.5 w-3.5" />
+          <span>BNB Smart Chain Testnet · Shielded Payouts</span>
+        </div>
+        <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-100">
+          Private Payouts &amp; Shielded Wallet
+        </h1>
+        <p className="mt-2 max-w-2xl text-sm text-zinc-400">
+          Claim earnings from your redacted POV clips into a 4-key shielded
+          PayAddress. Public block explorers see only a commitment and nullifier
+          hash—never your identity, home video, or payout breakdown.
+        </p>
+      </div>
+
+      {/* Top Row: Shielded Keyring + BSC Testnet Wallet */}
+      <div className="mt-8 grid gap-6 lg:grid-cols-2">
+        {/* Shielded Keyring Card */}
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                <KeyRound className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-zinc-100">
+                  4-Key Shielded Keyring
+                </h2>
+                <p className="font-mono text-xs text-zinc-500">
+                  AnomaPay Shielded PayAddress (Client-Only)
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleRegenerateKeyring}
+              disabled={generatingKeyring}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950/80 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${generatingKeyring ? "animate-spin" : ""}`}
+              />
+              <span>
+                {keyring ? "Rotate Keyring" : "Generate 4-Key Shielded Keyring"}
+              </span>
+            </button>
+          </div>
+
+          {keyring ? (
+            <div className="mt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                  Checksummed Shielded PayAddress
+                </label>
+                {keyring.sdkBacked && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300">
+                    <ShieldCheck className="h-3 w-3" />
+                    <span>AnomaPay SDK (135-byte CRC32 PayAddress)</span>
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-zinc-950/90 px-3.5 py-2.5">
+                <code className="flex-1 truncate font-mono text-xs text-emerald-300">
+                  {keyring.payAddress}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyPayAddress}
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 hover:text-zinc-100"
+                >
+                  {copiedKey ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span className="text-emerald-400">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowKeys((prev) => !prev)}
+                className="mt-4 inline-flex items-center gap-1.5 font-mono text-xs text-zinc-400 hover:text-zinc-200"
+              >
+                {showKeys ? (
+                  <ChevronUp className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+                <span>
+                  {showKeys
+                    ? "Hide 4-Key Cryptographic Breakdown"
+                    : "Inspect 4-Key Breakdown (Authority · Nullifier · Discovery · Encryption)"}
+                </span>
+              </button>
+
+              {showKeys && (
+                <div className="mt-3 grid gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">
+                  <div>
+                    <span className="text-zinc-500">Authority Key:</span>
+                    <p className="mt-0.5 break-all text-zinc-300">
+                      {keyring.authorityKeyHex}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Nullifier Key:</span>
+                    <p className="mt-0.5 break-all text-amber-300/90">
+                      {keyring.nullifierKeyHex}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Discovery Key:</span>
+                    <p className="mt-0.5 break-all text-zinc-300">
+                      {keyring.discoveryKeyHex}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Encryption Key:</span>
+                    <p className="mt-0.5 break-all text-emerald-300/90">
+                      {keyring.encryptionKeyHex}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="mt-5 flex items-center gap-2 text-xs text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+              <span>Generating shielded keyring in browser WebCrypto...</span>
+            </div>
+          )}
+        </section>
+
+        {/* BNB Smart Chain Testnet Wallet Card */}
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+                <Wallet className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-zinc-100">
+                  BNB Smart Chain Testnet Wallet
+                </h2>
+                <p className="font-mono text-xs text-zinc-500">
+                  {BSC_TESTNET_CONFIG.chainName} · Chain ID {BSC_TESTNET_CONFIG.chainId}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDemoMode((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-medium transition ${
+                demoMode
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  : "border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>Shielded Demo Mode: {demoMode ? "ON" : "OFF"}</span>
+            </button>
+          </div>
+
+          <div className="mt-5 space-y-3">
+            {walletState ? (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-mono text-zinc-500">
+                    {walletState.isInjected
+                      ? "Connected MetaMask / Injected"
+                      : "Simulated Relayer Signer"}
+                  </span>
+                  <span className="font-mono text-emerald-400">
+                    {walletState.balanceBnb} tBNB
+                  </span>
+                </div>
+                <p className="mt-1.5 truncate font-mono text-xs text-zinc-200">
+                  {walletState.address}
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3.5 text-xs text-zinc-400">
+                {demoMode ? (
+                  <span>
+                    <strong className="text-amber-300">Shielded Demo Mode</strong>{" "}
+                    is active so you can test the full settlement &amp; selective
+                    disclosure flow without MetaMask or tBNB gas.
+                  </span>
+                ) : (
+                  <span>
+                    Connect MetaMask to submit a live shielded commitment
+                    transaction on BNB Smart Chain Testnet.
+                  </span>
+                )}
+              </div>
+            )}
+
+            {walletError && (
+              <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                {walletError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handleConnectWallet}
+                disabled={connectingWallet}
+                className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                {connectingWallet ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wallet className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {walletState ? "Reconnect BSC Testnet" : "Connect MetaMask (BSC Testnet)"}
+                </span>
+              </button>
+
+              <a
+                href={BSC_TESTNET_CONFIG.explorerUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-xs text-zinc-400 hover:text-zinc-200"
+              >
+                <span>BscScan Testnet</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Pending Earnings Queue */}
+      <section className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
+        <div className="flex flex-col justify-between gap-4 border-b border-zinc-800 pb-5 md:flex-row md:items-center">
+          <div>
+            <h2 className="text-lg font-semibold text-zinc-100">
+              Pending Earnings Queue
+            </h2>
+            <p className="mt-1 text-xs text-zinc-400">
+              Verified, AES-256-GCM encrypted clips ready for private batch
+              settlement on BNB Chain.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-6 rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-2.5">
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                Total Owed (USD)
+              </p>
+              <p className="font-mono text-xl font-bold text-emerald-400">
+                ${totalPendingUsd.toFixed(2)}
+              </p>
+            </div>
+            <div className="h-8 w-px bg-zinc-800" />
+            <div>
+              <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                Est. Payout (tBNB)
+              </p>
+              <p className="font-mono text-xl font-bold text-amber-300">
+                {totalPendingBnb.toFixed(5)}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {pendingSubmissions.length === 0 ? (
+          <div className="py-10 text-center">
+            <p className="text-sm text-zinc-400">
+              No pending POV submissions in your queue right now.
+            </p>
+            <Link
+              href="/tasks"
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+            >
+              <span>Record a POV Clip to Earn</span>
+            </Link>
+          </div>
+        ) : (
+          <>
+            <div className="mt-4 divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-950/60">
+              {pendingSubmissions.map((sub) => (
+                <div
+                  key={sub.id}
+                  className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-zinc-100">
+                        {sub.taskTitle}
+                      </span>
+                      <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300 ring-1 ring-emerald-500/20">
+                        QA {sub.qa.motionScore}/100
+                      </span>
+                      {sub.nymRouting && (
+                        <span
+                          className={`rounded-md px-2 py-0.5 font-mono text-[10px] ring-1 ${
+                            sub.nymRouting.isLiveMixnet
+                              ? "bg-cyan-500/10 text-cyan-300 ring-cyan-500/25"
+                              : "bg-amber-500/10 text-amber-300 ring-amber-500/25"
+                          }`}
+                          title={`Nym Mixnet Address: ${sub.nymRouting.mixnetAddress}`}
+                        >
+                          {sub.nymRouting.isLiveMixnet
+                            ? `Nym Mixnet Live · ${sub.nymRouting.latencyMs}ms`
+                            : `Nym Mixnet Fallback · ${sub.nymRouting.latencyMs}ms`}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 font-mono text-xs text-zinc-500">
+                      {sub.labAlias} · {sub.durationSec}s · SHA-256{" "}
+                      {truncateHash(sub.contentCommitmentSha256, 8, 6)}
+                    </p>
+                  </div>
+                  <div className="text-left sm:text-right">
+                    <p className="font-mono text-sm font-semibold text-emerald-400">
+                      ${sub.payoutUsd.toFixed(2)}
+                    </p>
+                    <p className="font-mono text-xs text-zinc-500">
+                      {(sub.payoutBnbEstimate || sub.payoutUsd / BNB_USD_RATE).toFixed(5)} tBNB
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Protocol Selector + Settle CTA */}
+            <div className="mt-5 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs text-zinc-500">
+                  Privacy Rail:
+                </span>
+                {PROTOCOL_OPTIONS.map((proto) => (
+                  <button
+                    key={proto}
+                    type="button"
+                    onClick={() => setSelectedProtocol(proto)}
+                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition ${
+                      selectedProtocol === proto
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                    }`}
+                  >
+                    {proto}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSettlePrivately}
+                disabled={settling || !keyring}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {settling ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Generating Shielded Commitment...</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>Settle Privately on BNB Chain</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </>
+        )}
+
+        {settleError && (
+          <p className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+            {settleError}
+          </p>
+        )}
+
+        {settleSuccessId && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>
+              Shielded settlement completed! Receipt{" "}
+              <code className="font-mono font-semibold">{settleSuccessId}</code>{" "}
+              is ready below with selective disclosure proof.
+            </span>
+          </div>
+        )}
+      </section>
+
+      {/* Settlement Receipts & Privacy Explorer Comparison */}
+      <section className="mt-8">
+        <div className="mb-4 flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-zinc-100">
+              Settlement Receipts &amp; Privacy Explorer Comparison
+            </h2>
+            <p className="text-xs text-zinc-400">
+              Compare what public BscScan observers see versus your private
+              selective-disclosure receipt.
+            </p>
+          </div>
+          <span className="font-mono text-xs text-zinc-500">
+            {receipts.length} settled receipt{receipts.length === 1 ? "" : "s"}
+          </span>
+        </div>
+
+        {receipts.length === 0 ? (
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-10 text-center text-sm text-zinc-500">
+            No shielded settlements yet. Settle a pending clip above to inspect
+            the public vs. private explorer breakdown.
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {receipts.map((receipt) => (
+              <div
+                key={receipt.id}
+                className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950/60 px-5 py-3.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="font-mono text-xs font-semibold text-zinc-200">
+                      {receipt.id}
+                    </span>
+                    <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
+                      {receipt.protocol}
+                    </span>
+                    <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[11px] text-zinc-400">
+                      {receipt.isLiveTestnetTx ? "Live BSC Testnet Tx" : "Shielded Demo Mode"}
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs text-zinc-500">
+                    {new Date(receipt.settledAt).toLocaleString()}
+                  </span>
+                </div>
+
+                {/* Split View */}
+                <div className="grid divide-y divide-zinc-800 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                  {/* Left: What Public BscScan Sees */}
+                  <div className="p-5">
+                    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
+                      <Eye className="h-4 w-4" />
+                      <span>What Public BscScan Sees</span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-zinc-400">
+                      Zero link to your home video, task category, lab sponsor,
+                      or personal earnings.
+                    </p>
+
+                    <dl className="mt-4 space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-zinc-500">Transaction Hash</dt>
+                        <dd className="flex items-center justify-between gap-2 text-zinc-200">
+                          <span className="truncate">{receipt.txHash}</span>
+                          {receipt.isLiveTestnetTx && (
+                            <a
+                              href={`${BSC_TESTNET_CONFIG.explorerUrl}/tx/${receipt.txHash}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex shrink-0 items-center gap-1 text-amber-300 hover:underline"
+                            >
+                              <span>BscScan</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </dd>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-zinc-500">Shielded Pool Commitment</dt>
+                        <dd className="truncate text-emerald-300/90">
+                          {receipt.poolCommitment}
+                        </dd>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-zinc-500">Nullifier Hash</dt>
+                        <dd className="truncate text-amber-300/90">
+                          {receipt.nullifierHash}
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2 text-[11px] text-zinc-500">
+                        <span>Contributor Identity / Clip Metadata</span>
+                        <span className="inline-flex items-center gap-1 text-emerald-400">
+                          <EyeOff className="h-3 w-3" />
+                          REDACTED / UNLINKABLE
+                        </span>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Right: Private Selective Disclosure Receipt */}
+                  <div className="p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                        <ShieldCheck className="h-4 w-4" />
+                        <span>Private Selective Disclosure Receipt</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadAuditProof(receipt)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-mono text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Download Audit Proof (JSON)</span>
+                      </button>
+                    </div>
+                    <p className="mt-1.5 text-xs text-zinc-400">
+                      Decrypted locally using your shielded viewing key for
+                      personal accounting or optional tax audit disclosure.
+                    </p>
+
+                    <dl className="mt-4 space-y-2.5 rounded-xl border border-emerald-500/20 bg-zinc-950/80 p-3.5 font-mono text-xs">
+                      <div className="flex items-center justify-between">
+                        <dt className="text-zinc-500">Total Settled</dt>
+                        <dd className="font-semibold text-emerald-400">
+                          ${receipt.totalAmountUsd.toFixed(2)} ({receipt.totalAmountBnb.toFixed(5)} tBNB)
+                        </dd>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <dt className="text-zinc-500">Clips Settled</dt>
+                        <dd className="text-zinc-200">
+                          {receipt.submissionIds.length} verified clip
+                          {receipt.submissionIds.length === 1 ? "" : "s"}
+                        </dd>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-zinc-500">Recipient PayAddress</dt>
+                        <dd className="truncate text-zinc-300">
+                          {receipt.recipientPayAddress}
+                        </dd>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <dt className="text-zinc-500">Selective Disclosure Proof</dt>
+                        <dd className="truncate text-emerald-300/90">
+                          {receipt.selectiveDisclosureProof}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

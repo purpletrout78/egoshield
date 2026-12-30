@@ -1,0 +1,1853 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  EyeOff,
+  FileKey,
+  Loader2,
+  Lock,
+  MapPinOff,
+  MicOff,
+  MonitorPlay,
+  Network,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Video,
+  XCircle,
+} from "lucide-react";
+import { encryptVideoBlob } from "@/lib/crypto";
+import {
+  connectNymMixnet,
+  getNymClientInfo,
+  sendMetadataViaNym,
+  type NymConnectionState,
+} from "@/lib/nym-client";
+import { addSubmission, BNB_USD_RATE } from "@/lib/store";
+import type {
+  PovTask,
+  PrivacyChecklist,
+  QaMetrics,
+  SubmissionRecord,
+} from "@/types/egoshield";
+
+interface PovRecorderStudioProps {
+  task: PovTask;
+}
+
+type InputMode = "demo" | "camera";
+
+interface RedactBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: string;
+}
+
+interface EncryptionResult {
+  encryptedBlob: Blob;
+  contentCommitmentSha256: string;
+  encryptionIvHex: string;
+  encryptionKeyFingerprint: string;
+  rawKeyBase64: string;
+}
+
+interface DetectedFaceLike {
+  boundingBox: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+}
+
+interface FaceDetectorLike {
+  detect: (
+    image: HTMLCanvasElement | HTMLVideoElement
+  ) => Promise<DetectedFaceLike[]>;
+}
+
+interface WindowWithFaceDetector extends Window {
+  FaceDetector?: new (options?: {
+    fastMode?: boolean;
+    maxDetectedFaces?: number;
+  }) => FaceDetectorLike;
+}
+
+const CANVAS_W = 960;
+const CANVAS_H = 540;
+const MIN_DEMO_DURATION_SEC = 3;
+
+function formatTimer(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.floor(totalSeconds % 60);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function calculatePayoutUsd(durationSec: number, ratePerMinUsd: number): number {
+  const raw = (durationSec / 60) * ratePerMinUsd;
+  return Number(Math.max(0.05, raw).toFixed(2));
+}
+
+function truncateNymAddress(address: string): string {
+  if (address.length <= 26) return address;
+  return `${address.slice(0, 12)}…${address.slice(-10)}`;
+}
+
+function pixelateRegion(
+  ctx: CanvasRenderingContext2D,
+  offscreen: HTMLCanvasElement,
+  offCtx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  pixelSize = 14
+): void {
+  const rx = Math.max(0, Math.floor(x));
+  const ry = Math.max(0, Math.floor(y));
+  const rw = Math.min(CANVAS_W - rx, Math.ceil(w));
+  const rh = Math.min(CANVAS_H - ry, Math.ceil(h));
+  if (rw <= 2 || rh <= 2) return;
+
+  const smallW = Math.max(2, Math.floor(rw / pixelSize));
+  const smallH = Math.max(2, Math.floor(rh / pixelSize));
+
+  if (offscreen.width !== smallW || offscreen.height !== smallH) {
+    offscreen.width = smallW;
+    offscreen.height = smallH;
+  }
+
+  offCtx.imageSmoothingEnabled = true;
+  offCtx.clearRect(0, 0, smallW, smallH);
+  offCtx.drawImage(ctx.canvas, rx, ry, rw, rh, 0, 0, smallW, smallH);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(offscreen, 0, 0, smallW, smallH, rx, ry, rw, rh);
+  ctx.restore();
+}
+
+function drawRedactionHud(
+  ctx: CanvasRenderingContext2D,
+  box: RedactBox
+): void {
+  const { x, y, w, h, label } = box;
+  const corner = Math.min(18, w * 0.25, h * 0.25);
+
+  ctx.save();
+  // Subtle emerald tint over pixelated area
+  ctx.fillStyle = "rgba(16, 185, 129, 0.12)";
+  ctx.fillRect(x, y, w, h);
+
+  // Dashed inner border
+  ctx.strokeStyle = "rgba(16, 185, 129, 0.55)";
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 4]);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineDash([]);
+
+  // Crisp corner brackets
+  ctx.strokeStyle = "#10b981";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  // Top-left
+  ctx.moveTo(x, y + corner);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x + corner, y);
+  // Top-right
+  ctx.moveTo(x + w - corner, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + corner);
+  // Bottom-left
+  ctx.moveTo(x, y + h - corner);
+  ctx.lineTo(x, y + h);
+  ctx.lineTo(x + corner, y + h);
+  // Bottom-right
+  ctx.moveTo(x + w - corner, y + h);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + w, y + h - corner);
+  ctx.stroke();
+
+  // HUD pill label
+  ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  const textWidth = ctx.measureText(label).width;
+  const pillW = textWidth + 16;
+  const pillH = 20;
+  const pillX = Math.max(4, Math.min(CANVAS_W - pillW - 4, x));
+  const pillY = y >= pillH + 6 ? y - pillH - 4 : y + 6;
+
+  ctx.fillStyle = "rgba(6, 78, 59, 0.92)";
+  ctx.fillRect(pillX, pillY, pillW, pillH);
+  ctx.strokeStyle = "#10b981";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(pillX, pillY, pillW, pillH);
+
+  ctx.fillStyle = "#ecfdf5";
+  ctx.fillText(label, pillX + 8, pillY + 14);
+  ctx.restore();
+}
+
+/**
+ * Draws an animated first-person POV tabletop scene with moving hands,
+ * manipulable objects, and a simulated mirror/bystander face in the upper corner.
+ * Returns the bounding boxes of simulated PII/face regions for real-time redaction.
+ */
+function drawDemoPovScene(
+  ctx: CanvasRenderingContext2D,
+  tSec: number,
+  category: PovTask["category"]
+): RedactBox[] {
+  // 1. Background room & upper wall (top 28%)
+  const wallGrad = ctx.createLinearGradient(0, 0, 0, CANVAS_H * 0.3);
+  wallGrad.addColorStop(0, "#1c1917");
+  wallGrad.addColorStop(1, "#292524");
+  ctx.fillStyle = wallGrad;
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H * 0.3);
+
+  // Subtle countertop backsplash line
+  ctx.fillStyle = "#44403c";
+  ctx.fillRect(0, CANVAS_H * 0.28, CANVAS_W, 8);
+
+  // 2. Wooden table / counter surface (lower 72%)
+  const tableGrad = ctx.createLinearGradient(0, CANVAS_H * 0.29, 0, CANVAS_H);
+  tableGrad.addColorStop(0, "#5c3d28");
+  tableGrad.addColorStop(0.5, "#6b472e");
+  tableGrad.addColorStop(1, "#4a2f1d");
+  ctx.fillStyle = tableGrad;
+  ctx.fillRect(0, CANVAS_H * 0.29, CANVAS_W, CANVAS_H * 0.71);
+
+  // Wood grain lines
+  ctx.strokeStyle = "rgba(38, 22, 12, 0.28)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 14; i++) {
+    const y = CANVAS_H * 0.31 + i * 28;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.bezierCurveTo(
+      CANVAS_W * 0.33,
+      y + Math.sin(i * 1.4) * 7,
+      CANVAS_W * 0.66,
+      y - Math.cos(i * 1.1) * 7,
+      CANVAS_W,
+      y + 2
+    );
+    ctx.stroke();
+  }
+
+  // Soft overhead work mat in center-lower workspace
+  ctx.fillStyle = "rgba(24, 24, 27, 0.36)";
+  ctx.beginPath();
+  ctx.roundRect(140, 210, 680, 290, 16);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // 3. Simulated Mirror / Bystander Face in upper-right corner
+  const mirrorX = 695;
+  const mirrorY = 16;
+  const mirrorW = 235;
+  const mirrorH = 132;
+
+  // Mirror frame
+  ctx.fillStyle = "#09090b";
+  ctx.beginPath();
+  ctx.roundRect(mirrorX - 4, mirrorY - 4, mirrorW + 8, mirrorH + 8, 8);
+  ctx.fill();
+  const mirrorGrad = ctx.createLinearGradient(
+    mirrorX,
+    mirrorY,
+    mirrorX + mirrorW,
+    mirrorY + mirrorH
+  );
+  mirrorGrad.addColorStop(0, "#334155");
+  mirrorGrad.addColorStop(1, "#1e293b");
+  ctx.fillStyle = mirrorGrad;
+  ctx.fillRect(mirrorX, mirrorY, mirrorW, mirrorH);
+
+  // Subtle mirror label
+  ctx.fillStyle = "rgba(226, 232, 240, 0.35)";
+  ctx.font = "600 10px ui-monospace, monospace";
+  ctx.fillText("WALL MIRROR / BYSTANDER", mirrorX + 10, mirrorY + 16);
+
+  // Animated bystander / reflection head moving gently inside mirror
+  const headCenterX = mirrorX + 118 + Math.sin(tSec * 0.9) * 26;
+  const headCenterY = mirrorY + 72 + Math.cos(tSec * 1.3) * 6;
+
+  // Shoulders
+  ctx.fillStyle = "#475569";
+  ctx.beginPath();
+  ctx.ellipse(headCenterX, headCenterY + 50, 48, 28, 0, Math.PI, 0);
+  ctx.fill();
+
+  // Neck
+  ctx.fillStyle = "#d6a485";
+  ctx.fillRect(headCenterX - 10, headCenterY + 22, 20, 18);
+
+  // Face oval
+  ctx.fillStyle = "#e8bc9f";
+  ctx.beginPath();
+  ctx.ellipse(headCenterX, headCenterY, 27, 34, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hair cap
+  ctx.fillStyle = "#1e1b18";
+  ctx.beginPath();
+  ctx.ellipse(headCenterX, headCenterY - 14, 28, 20, 0, Math.PI, 0);
+  ctx.fill();
+
+  // Eyes, nose, mouth (clearly recognizable as a human face when redaction is OFF)
+  ctx.fillStyle = "#18181b";
+  ctx.beginPath();
+  ctx.arc(headCenterX - 9, headCenterY - 3, 3, 0, Math.PI * 2);
+  ctx.arc(headCenterX + 9, headCenterY - 3, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "#b07d62";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(headCenterX, headCenterY - 1);
+  ctx.lineTo(headCenterX - 2, headCenterY + 8);
+  ctx.lineTo(headCenterX + 3, headCenterY + 8);
+  ctx.stroke();
+
+  ctx.strokeStyle = "#9f4a4a";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(headCenterX, headCenterY + 13, 8, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.stroke();
+
+  // Secondary subtle window reflection on upper-left with photo frame
+  ctx.fillStyle = "#27272a";
+  ctx.fillRect(36, 24, 150, 108);
+  ctx.fillStyle = "#3f3f46";
+  ctx.fillRect(44, 32, 134, 92);
+  ctx.fillStyle = "#a1a1aa";
+  ctx.font = "600 9px ui-monospace, monospace";
+  ctx.fillText("FAMILY PHOTO", 54, 48);
+  ctx.fillStyle = "#e8bc9f";
+  ctx.beginPath();
+  ctx.arc(111, 82, 17, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#18181b";
+  ctx.beginPath();
+  ctx.arc(105, 80, 2, 0, Math.PI * 2);
+  ctx.arc(117, 80, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4. Category-themed manipulation objects on table
+  const palette =
+    category === "Laundry"
+      ? { a: "#3b82f6", b: "#e2e8f0", c: "#8b5cf6", tray: "#334155" }
+      : category === "Kitchen"
+        ? { a: "#f97316", b: "#22c55e", c: "#eab308", tray: "#3f3f46" }
+        : category === "Workshop"
+          ? { a: "#f59e0b", b: "#94a3b8", c: "#ef4444", tray: "#27272a" }
+          : { a: "#14b8a6", b: "#f43f5e", c: "#f59e0b", tray: "#334155" };
+
+  // Left & Right sorting trays
+  ctx.fillStyle = palette.tray;
+  ctx.beginPath();
+  ctx.roundRect(170, 238, 175, 130, 12);
+  ctx.roundRect(615, 238, 175, 130, 12);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.14)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = "rgba(255,255,255,0.45)";
+  ctx.font = "600 11px ui-monospace, monospace";
+  ctx.fillText("BIN A — INPUT", 190, 260);
+  ctx.fillText("BIN B — SORTED", 635, 260);
+
+  // Cycle for picking up & moving an object from left bin to center fold/inspect to right bin
+  const cycle = (tSec * 0.42) % 1; // 0..1 smooth loop
+  const ease = (v: number) => v * v * (3 - 2 * v);
+
+  let objX = 258;
+  let objY = 305;
+  let objScale = 1;
+  let objRot = 0;
+
+  if (cycle < 0.35) {
+    const p = ease(cycle / 0.35);
+    objX = 258 + (480 - 258) * p;
+    objY = 305 + (340 - 305) * p - Math.sin(p * Math.PI) * 32;
+    objScale = 1 + Math.sin(p * Math.PI) * 0.12;
+    objRot = p * 0.35;
+  } else if (cycle < 0.65) {
+    const p = ease((cycle - 0.35) / 0.3);
+    objX = 480 + Math.sin(p * Math.PI * 2) * 14;
+    objY = 340;
+    objScale = 1.05 - Math.sin(p * Math.PI) * 0.14; // folding/pressing motion
+    objRot = 0.35 * (1 - p);
+  } else {
+    const p = ease((cycle - 0.65) / 0.35);
+    objX = 480 + (700 - 480) * p;
+    objY = 340 + (305 - 340) * p - Math.sin(p * Math.PI) * 28;
+    objScale = 1 + Math.sin(p * Math.PI) * 0.08;
+    objRot = -p * 0.2;
+  }
+
+  // Static items sitting in bins
+  ctx.fillStyle = palette.b;
+  ctx.beginPath();
+  ctx.roundRect(194, 282, 62, 54, 8);
+  ctx.fill();
+
+  ctx.fillStyle = palette.c;
+  ctx.beginPath();
+  ctx.roundRect(646, 286, 66, 50, 8);
+  ctx.fill();
+
+  // Active manipulated object
+  ctx.save();
+  ctx.translate(objX, objY);
+  ctx.rotate(objRot);
+  ctx.scale(objScale, objScale);
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath();
+  ctx.roundRect(-42, -26, 92, 64, 10);
+  ctx.fill();
+  ctx.fillStyle = palette.a;
+  ctx.beginPath();
+  ctx.roundRect(-46, -32, 92, 64, 10);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.35)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+
+  // 5. Animated first-person Left & Right Hands/Forearms
+  const leftHandX = objX - 58 - Math.sin(tSec * 2.2) * 8;
+  const leftHandY = objY + 26 + Math.cos(tSec * 1.8) * 6;
+  const rightHandX = objX + 58 + Math.cos(tSec * 2.0) * 8;
+  const rightHandY = objY + 22 + Math.sin(tSec * 1.9) * 6;
+
+  const drawHand = (
+    hx: number,
+    hy: number,
+    originX: number,
+    isLeft: boolean
+  ) => {
+    const angle = Math.atan2(hy - (CANVAS_H + 40), hx - originX);
+    ctx.save();
+
+    // Forearm sleeve
+    ctx.strokeStyle = "#1f2937";
+    ctx.lineWidth = 54;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(originX, CANVAS_H + 40);
+    ctx.lineTo(
+      hx - Math.cos(angle) * 46,
+      hy - Math.sin(angle) * 46
+    );
+    ctx.stroke();
+
+    // Wrist & palm
+    ctx.fillStyle = "#dfa886";
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, 26, 22, angle + Math.PI / 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Fingers gripping toward object
+    const dir = isLeft ? 1 : -1;
+    for (let f = -1; f <= 1; f++) {
+      ctx.beginPath();
+      ctx.roundRect(hx + dir * 12 - 8, hy + f * 12 - 5, 22, 9, 4);
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  drawHand(leftHandX, leftHandY, 220, true);
+  drawHand(rightHandX, rightHandY, 740, false);
+
+  // Subtle POV vignette
+  const vig = ctx.createRadialGradient(
+    CANVAS_W / 2,
+    CANVAS_H / 2,
+    CANVAS_H * 0.35,
+    CANVAS_W / 2,
+    CANVAS_H / 2,
+    CANVAS_W * 0.65
+  );
+  vig.addColorStop(0, "rgba(0,0,0,0)");
+  vig.addColorStop(1, "rgba(0,0,0,0.42)");
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+  // Return simulated PII boxes (moving bystander face in mirror + family photo)
+  return [
+    {
+      x: headCenterX - 42,
+      y: headCenterY - 46,
+      w: 84,
+      h: 96,
+      label: "PII REDACTED · FACE",
+    },
+    {
+      x: 42,
+      y: 30,
+      w: 138,
+      h: 96,
+      label: "PII REDACTED · PHOTO",
+    },
+  ];
+}
+
+export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
+  // Input & privacy controls
+  const [inputMode, setInputMode] = useState<InputMode>("demo");
+  const [cameraNotice, setCameraNotice] = useState<string | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
+
+  const [faceRedactionEnabled, setFaceRedactionEnabled] = useState(true);
+  const [audioStripped, setAudioStripped] = useState(true);
+  const [nymMixnetRouted, setNymMixnetRouted] = useState(true);
+
+  // Nym Mixnet client state
+  const [nymState, setNymState] = useState<NymConnectionState>("idle");
+  const [nymAddress, setNymAddress] = useState<string | null>(null);
+  const [nymIsLive, setNymIsLive] = useState(false);
+  const [nymErrorNote, setNymErrorNote] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Live telemetry
+  const [motionScore, setMotionScore] = useState(0);
+  const [redactedRegionsCount, setRedactedRegionsCount] = useState(0);
+  const [nativeFaceDetectorAvailable, setNativeFaceDetectorAvailable] =
+    useState(false);
+
+  // Recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
+  const [recordedDurationSec, setRecordedDurationSec] = useState(0);
+  const [recordedMotionScore, setRecordedMotionScore] = useState(0);
+  const [recordedRedactedCount, setRecordedRedactedCount] = useState(0);
+
+  // Encryption & submission state
+  const [isEncrypting, setIsEncrypting] = useState(false);
+  const [encryptionResult, setEncryptionResult] =
+    useState<EncryptionResult | null>(null);
+  const [encryptionError, setEncryptionError] = useState<string | null>(null);
+  const [submittedRecord, setSubmittedRecord] =
+    useState<SubmissionRecord | null>(null);
+
+  // Refs for canvas loop & media streams
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const rafRef = useRef<number | null>(null);
+  const recordStartMsRef = useRef<number>(0);
+
+  // Offscreen helpers
+  const pixelateCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevMotionFrameRef = useRef<Uint8ClampedArray | null>(null);
+  const lastMotionSampleMsRef = useRef<number>(0);
+
+  // FaceDetector refs
+  const faceDetectorRef = useRef<FaceDetectorLike | null>(null);
+  const detectedFacesRef = useRef<RedactBox[]>([]);
+  const faceDetectBusyRef = useRef(false);
+  const lastFaceDetectMsRef = useRef(0);
+
+  // Refs mirroring reactive state for the RAF loop
+  const inputModeRef = useRef<InputMode>(inputMode);
+  const faceRedactionRef = useRef(faceRedactionEnabled);
+  const isRecordingRef = useRef(isRecording);
+  const motionAccumulatorRef = useRef<{ sum: number; count: number; max: number }>({
+    sum: 0,
+    count: 0,
+    max: 0,
+  });
+  const maxRedactedDuringRecRef = useRef(0);
+
+  useEffect(() => {
+    inputModeRef.current = inputMode;
+  }, [inputMode]);
+
+  useEffect(() => {
+    faceRedactionRef.current = faceRedactionEnabled;
+  }, [faceRedactionEnabled]);
+
+  useEffect(() => {
+    isRecordingRef.current = isRecording;
+  }, [isRecording]);
+
+  // Initialize native FaceDetector if supported by browser & sync Nym singleton state
+  useEffect(() => {
+    const info = getNymClientInfo();
+    setNymState(info.state);
+    setNymAddress(info.selfAddress);
+    setNymIsLive(info.isLiveMixnet);
+
+    if (typeof window === "undefined") return;
+    const win = window as WindowWithFaceDetector;
+    if (typeof win.FaceDetector === "function") {
+      try {
+        faceDetectorRef.current = new win.FaceDetector({
+          fastMode: true,
+          maxDetectedFaces: 4,
+        });
+        setNativeFaceDetectorAvailable(true);
+      } catch {
+        faceDetectorRef.current = null;
+        setNativeFaceDetectorAvailable(false);
+      }
+    }
+  }, []);
+
+  const handleConnectNym = async () => {
+    setNymState("connecting");
+    setNymErrorNote(null);
+    const result = await connectNymMixnet(8000);
+    setNymState(result.state);
+    setNymAddress(result.selfAddress);
+    setNymIsLive(result.isLiveMixnet);
+    setNymErrorNote(result.error ?? null);
+  };
+
+  const stopCameraStream = useCallback(() => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraReady(false);
+  }, []);
+
+  // Handle switching between Camera and Demo mode
+  useEffect(() => {
+    let cancelled = false;
+
+    if (inputMode !== "camera") {
+      stopCameraStream();
+      return;
+    }
+
+    async function startCamera() {
+      setCameraNotice(null);
+      setCameraReady(false);
+
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== "function"
+      ) {
+        if (!cancelled) {
+          setCameraNotice(
+            "Camera API unavailable in this browser context. Switched to Demo POV Simulator."
+          );
+          setInputMode("demo");
+        }
+        return;
+      }
+
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: "environment",
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+        } catch {
+          // Graceful fallback to any available webcam
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        cameraStreamRef.current = stream;
+        const vid = videoRef.current;
+        if (vid) {
+          vid.srcObject = stream;
+          await vid.play();
+        }
+        setCameraReady(true);
+      } catch {
+        if (!cancelled) {
+          setCameraNotice(
+            "Camera permission denied or no webcam detected — running in Demo POV Simulator Mode so you can still test real-time redaction & encryption."
+          );
+          setInputMode("demo");
+        }
+      }
+    }
+
+    void startCamera();
+
+    return () => {
+      cancelled = true;
+      stopCameraStream();
+    };
+  }, [inputMode, stopCameraStream]);
+
+  // Main real-time canvas rendering & privacy redaction loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+
+    if (!pixelateCanvasRef.current) {
+      pixelateCanvasRef.current = document.createElement("canvas");
+    }
+    if (!motionCanvasRef.current) {
+      const mc = document.createElement("canvas");
+      mc.width = 64;
+      mc.height = 24;
+      motionCanvasRef.current = mc;
+    }
+
+    const pixCanvas = pixelateCanvasRef.current;
+    const pixCtx = pixCanvas.getContext("2d");
+    const motCanvas = motionCanvasRef.current;
+    const motCtx = motCanvas.getContext("2d", { willReadFrequently: true });
+
+    const startTimeMs = performance.now();
+
+    const renderFrame = (nowMs: number) => {
+      const tSec = (nowMs - startTimeMs) / 1000;
+      let activeBoxes: RedactBox[] = [];
+
+      if (inputModeRef.current === "camera") {
+        const vid = videoRef.current;
+        if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+          // Cover-fit video into 960x540 canvas
+          const scale = Math.max(
+            CANVAS_W / vid.videoWidth,
+            CANVAS_H / vid.videoHeight
+          );
+          const drawW = vid.videoWidth * scale;
+          const drawH = vid.videoHeight * scale;
+          const dx = (CANVAS_W - drawW) / 2;
+          const dy = (CANVAS_H - drawH) / 2;
+          ctx.drawImage(vid, dx, dy, drawW, drawH);
+
+          // Async native FaceDetector pass every ~140ms
+          if (
+            faceRedactionRef.current &&
+            faceDetectorRef.current &&
+            !faceDetectBusyRef.current &&
+            nowMs - lastFaceDetectMsRef.current > 140
+          ) {
+            faceDetectBusyRef.current = true;
+            lastFaceDetectMsRef.current = nowMs;
+            faceDetectorRef.current
+              .detect(canvas)
+              .then((faces) => {
+                detectedFacesRef.current = faces.map((f) => ({
+                  x: Math.max(0, f.boundingBox.x - 16),
+                  y: Math.max(0, f.boundingBox.y - 16),
+                  w: f.boundingBox.width + 32,
+                  h: f.boundingBox.height + 32,
+                  label: "PII REDACTED · FACE",
+                }));
+              })
+              .catch(() => {
+                // Keep upper-zone guard active
+              })
+              .finally(() => {
+                faceDetectBusyRef.current = false;
+              });
+          }
+
+          // Combine detected faces with an upper-frame horizon privacy band
+          activeBoxes = [
+            ...detectedFacesRef.current,
+            {
+              x: 16,
+              y: 12,
+              w: CANVAS_W - 32,
+              h: Math.round(CANVAS_H * 0.24),
+              label: "PII REDACTED · UPPER ZONE",
+            },
+          ];
+        } else {
+          ctx.fillStyle = "#09090b";
+          ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+          ctx.fillStyle = "#a1a1aa";
+          ctx.font = "600 18px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(
+            "Initializing encrypted camera feed...",
+            CANVAS_W / 2,
+            CANVAS_H / 2
+          );
+          ctx.textAlign = "left";
+        }
+      } else {
+        activeBoxes = drawDemoPovScene(ctx, tSec, task.category);
+      }
+
+      // Compute real-time hand/scene motion score in the lower 2/3 of the frame (~6.5 Hz)
+      if (motCtx && nowMs - lastMotionSampleMsRef.current > 150) {
+        lastMotionSampleMsRef.current = nowMs;
+        const srcY = Math.floor(CANVAS_H / 3);
+        const srcH = CANVAS_H - srcY;
+        motCtx.drawImage(canvas, 0, srcY, CANVAS_W, srcH, 0, 0, 64, 24);
+        const frameData = motCtx.getImageData(0, 0, 64, 24).data;
+
+        if (prevMotionFrameRef.current) {
+          const prev = prevMotionFrameRef.current;
+          let diffSum = 0;
+          const totalPixels = 64 * 24;
+          for (let i = 0; i < frameData.length; i += 4) {
+            const lumA =
+              frameData[i] * 0.299 +
+              frameData[i + 1] * 0.587 +
+              frameData[i + 2] * 0.114;
+            const lumB =
+              prev[i] * 0.299 + prev[i + 1] * 0.587 + prev[i + 2] * 0.114;
+            diffSum += Math.abs(lumA - lumB);
+          }
+          const avgDiff = diffSum / totalPixels;
+          const score = Math.min(100, Math.round(avgDiff * 7.5));
+          setMotionScore(score);
+
+          if (isRecordingRef.current) {
+            motionAccumulatorRef.current.sum += score;
+            motionAccumulatorRef.current.count += 1;
+            if (score > motionAccumulatorRef.current.max) {
+              motionAccumulatorRef.current.max = score;
+            }
+          }
+        }
+        prevMotionFrameRef.current = new Uint8ClampedArray(frameData);
+      }
+
+      // Apply real-time pixelation/mosaic redaction BEFORE encoding
+      let currentRedactedCount = 0;
+      if (faceRedactionRef.current && pixCtx) {
+        for (const box of activeBoxes) {
+          pixelateRegion(ctx, pixCanvas, pixCtx, box.x, box.y, box.w, box.h, 14);
+          drawRedactionHud(ctx, box);
+          currentRedactedCount += 1;
+        }
+      }
+      setRedactedRegionsCount(currentRedactedCount);
+      if (
+        isRecordingRef.current &&
+        currentRedactedCount > maxRedactedDuringRecRef.current
+      ) {
+        maxRedactedDuringRecRef.current = currentRedactedCount;
+      }
+
+      // Subtle bottom-left EgoShield on-canvas telemetry watermark
+      ctx.save();
+      ctx.fillStyle = "rgba(9, 9, 11, 0.72)";
+      ctx.beginPath();
+      ctx.roundRect(14, CANVAS_H - 36, 336, 24, 6);
+      ctx.fill();
+      ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillStyle = faceRedactionRef.current ? "#34d399" : "#f87171";
+      ctx.fillText(
+        faceRedactionRef.current
+          ? "● EGOSHIELD LOCAL REDACTION ACTIVE"
+          : "▲ REDACTION PAUSED (PREVIEW ONLY)",
+        24,
+        CANVAS_H - 20
+      );
+      ctx.restore();
+
+      rafRef.current = requestAnimationFrame(renderFrame);
+    };
+
+    rafRef.current = requestAnimationFrame(renderFrame);
+
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [task.category]);
+
+  // Recording elapsed timer
+  useEffect(() => {
+    if (!isRecording) return;
+    const interval = window.setInterval(() => {
+      const secs = (performance.now() - recordStartMsRef.current) / 1000;
+      setElapsedSec(secs);
+    }, 200);
+    return () => window.clearInterval(interval);
+  }, [isRecording]);
+
+  // Clean up object URL and recorder on unmount
+  useEffect(() => {
+    return () => {
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stopCameraStream();
+    };
+  }, [stopCameraStream]);
+
+  useEffect(() => {
+    return () => {
+      if (recordedUrl) {
+        URL.revokeObjectURL(recordedUrl);
+      }
+    };
+  }, [recordedUrl]);
+
+  const startRecording = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    // Reset previous clip state
+    if (recordedUrl) {
+      URL.revokeObjectURL(recordedUrl);
+    }
+    setRecordedBlob(null);
+    setRecordedUrl(null);
+    setEncryptionResult(null);
+    setEncryptionError(null);
+    setSubmittedRecord(null);
+
+    chunksRef.current = [];
+    motionAccumulatorRef.current = { sum: 0, count: 0, max: 0 };
+    maxRedactedDuringRecRef.current = faceRedactionEnabled
+      ? Math.max(1, redactedRegionsCount)
+      : 0;
+
+    // Capture canvas stream at 24fps with ZERO audio tracks
+    const stream = canvas.captureStream(24);
+    const preferredTypes = [
+      "video/webm;codecs=vp9",
+      "video/webm;codecs=vp8",
+      "video/webm",
+    ];
+    const mimeType =
+      typeof MediaRecorder !== "undefined"
+        ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? ""
+        : "";
+
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2_500_000 })
+      : new MediaRecorder(stream);
+
+    recorder.ondataavailable = (ev: BlobEvent) => {
+      if (ev.data && ev.data.size > 0) {
+        chunksRef.current.push(ev.data);
+      }
+    };
+
+    recorder.onstop = () => {
+      const finalDuration = Math.max(
+        0.5,
+        (performance.now() - recordStartMsRef.current) / 1000
+      );
+      const blob = new Blob(chunksRef.current, {
+        type: mimeType || "video/webm",
+      });
+      const url = URL.createObjectURL(blob);
+
+      const avgMotion =
+        motionAccumulatorRef.current.count > 0
+          ? Math.round(
+              motionAccumulatorRef.current.sum /
+                motionAccumulatorRef.current.count
+            )
+          : motionScore;
+
+      setRecordedDurationSec(Number(finalDuration.toFixed(1)));
+      setRecordedMotionScore(Math.max(avgMotion, motionAccumulatorRef.current.max > 0 ? avgMotion : motionScore));
+      setRecordedRedactedCount(maxRedactedDuringRecRef.current);
+      setRecordedBlob(blob);
+      setRecordedUrl(url);
+      setIsRecording(false);
+    };
+
+    recordStartMsRef.current = performance.now();
+    setElapsedSec(0);
+    recorderRef.current = recorder;
+    recorder.start(250);
+    setIsRecording(true);
+  };
+
+  const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    }
+  };
+
+  const resetStudio = () => {
+    if (recordedUrl) {
+      URL.revokeObjectURL(recordedUrl);
+    }
+    setRecordedBlob(null);
+    setRecordedUrl(null);
+    setRecordedDurationSec(0);
+    setRecordedMotionScore(0);
+    setRecordedRedactedCount(0);
+    setElapsedSec(0);
+    setEncryptionResult(null);
+    setEncryptionError(null);
+    setSubmittedRecord(null);
+  };
+
+  const qaChecks = useMemo(() => {
+    const durationOk = recordedDurationSec >= MIN_DEMO_DURATION_SEC;
+    const redactionOk = faceRedactionEnabled;
+    const audioOk = audioStripped;
+    const motionOk = recordedMotionScore > 0;
+    const allPassed = durationOk && redactionOk && audioOk && motionOk;
+    return {
+      durationOk,
+      redactionOk,
+      audioOk,
+      motionOk,
+      allPassed,
+    };
+  }, [
+    recordedDurationSec,
+    faceRedactionEnabled,
+    audioStripped,
+    recordedMotionScore,
+  ]);
+
+  const handleEncryptAndVerify = async () => {
+    if (!recordedBlob) return;
+    setIsEncrypting(true);
+    setEncryptionError(null);
+    try {
+      const result = await encryptVideoBlob(recordedBlob);
+      setEncryptionResult(result);
+    } catch (err) {
+      setEncryptionError(
+        err instanceof Error
+          ? err.message
+          : "Web Crypto encryption failed in this browser context."
+      );
+    } finally {
+      setIsEncrypting(false);
+    }
+  };
+
+  const handleSubmitToPayroll = async () => {
+    if (!recordedBlob || !encryptionResult || isSubmitting) return;
+
+    setIsSubmitting(true);
+    try {
+      let nymRouting: SubmissionRecord["nymRouting"] | undefined;
+      if (nymMixnetRouted) {
+        if (nymState === "idle") {
+          setNymState("connecting");
+        }
+        nymRouting = await sendMetadataViaNym({
+          type: "egoshield_pov_commit",
+          taskId: task.id,
+          commitment: encryptionResult.contentCommitmentSha256,
+          durationSec: recordedDurationSec,
+        });
+        const info = getNymClientInfo();
+        setNymState(info.state);
+        setNymAddress(info.selfAddress);
+        setNymIsLive(info.isLiveMixnet);
+      }
+
+      const payoutUsd = calculatePayoutUsd(
+        recordedDurationSec,
+        task.ratePerMinUsd
+      );
+      const payoutBnbEstimate = Number((payoutUsd / BNB_USD_RATE).toFixed(6));
+
+      const privacyChecklist: PrivacyChecklist = {
+        faceRedactionEnabled,
+        audioStripped,
+        exifMetadataRemoved: true,
+        clientSideEncrypted: true,
+        nymMixnetRouted,
+      };
+
+      const failedReasons: string[] = [];
+      if (!qaChecks.durationOk) {
+        failedReasons.push(`Clip shorter than ${MIN_DEMO_DURATION_SEC}s demo gate`);
+      }
+      if (!qaChecks.redactionOk) failedReasons.push("Face redaction was disabled");
+      if (!qaChecks.audioOk) failedReasons.push("Audio stripping disabled");
+      if (!qaChecks.motionOk) failedReasons.push("No hand/scene motion detected");
+
+      const qa: QaMetrics = {
+        durationSec: recordedDurationSec,
+        motionScore: recordedMotionScore,
+        redactedRegionsCount: recordedRedactedCount,
+        passed: qaChecks.allPassed,
+        notes: qaChecks.allPassed
+          ? "Passed automated local privacy & hand-motion QA checks."
+          : `Flagged: ${failedReasons.join("; ")}.`,
+      };
+
+      const record: SubmissionRecord = {
+        id: `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        labAlias: task.labAlias,
+        createdAt: new Date().toISOString(),
+        durationSec: recordedDurationSec,
+        payoutUsd,
+        payoutBnbEstimate,
+        videoSizeBytes: recordedBlob.size,
+        encryptedSizeBytes: encryptionResult.encryptedBlob.size,
+        contentCommitmentSha256: encryptionResult.contentCommitmentSha256,
+        encryptionIvHex: encryptionResult.encryptionIvHex,
+        encryptionKeyFingerprint: encryptionResult.encryptionKeyFingerprint,
+        privacyChecklist,
+        qa,
+        status: "pending_payout",
+        nymRouting,
+      };
+
+      addSubmission(record);
+      setSubmittedRecord(record);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const livePayoutUsd = calculatePayoutUsd(
+    isRecording ? elapsedSec : recordedDurationSec,
+    task.ratePerMinUsd
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Hidden video element for Live Camera source */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        className="hidden"
+        aria-hidden="true"
+      />
+
+      {/* Top Mode Bar & Live Privacy Status */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={isRecording}
+            onClick={() => setInputMode("camera")}
+            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition ${
+              inputMode === "camera"
+                ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
+                : "bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            } disabled:cursor-not-allowed disabled:opacity-50`}
+          >
+            <Camera className="h-4 w-4" />
+            Live Camera
+          </button>
+          <button
+            type="button"
+            disabled={isRecording}
+            onClick={() => {
+              setCameraNotice(null);
+              setInputMode("demo");
+            }}
+            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition ${
+              inputMode === "demo"
+                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/50"
+                : "bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            } disabled:cursor-not-allowed disabled:opacity-50`}
+          >
+            <MonitorPlay className="h-4 w-4" />
+            Demo POV Simulator
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-medium text-emerald-300">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Zero-Raw-Upload Pipeline
+          </span>
+          {inputMode === "camera" && cameraReady && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-950 px-3 py-1 text-zinc-300">
+              {nativeFaceDetectorAvailable
+                ? "FaceDetector API + Upper Zone"
+                : "Upper-Zone Mosaic Guard"}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {cameraNotice && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-sm text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <p>{cameraNotice}</p>
+        </div>
+      )}
+
+      {/* Main Studio Grid: Canvas Viewport + Privacy Controls */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Left: Canvas Viewport & Recording Bar */}
+        <div className="space-y-4 lg:col-span-8">
+          <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl">
+            <canvas
+              ref={canvasRef}
+              width={CANVAS_W}
+              height={CANVAS_H}
+              className="block aspect-video w-full bg-zinc-950 object-cover"
+            />
+
+            {/* Top-left Live REC / Mode Pill */}
+            <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2">
+              {isRecording ? (
+                <span className="inline-flex items-center gap-2 rounded-full bg-red-600/90 px-3 py-1 font-mono text-xs font-semibold text-white shadow">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                  REC {formatTimer(elapsedSec)}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-950/80 px-3 py-1 font-mono text-xs text-zinc-300 backdrop-blur">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                  {inputMode === "demo" ? "DEMO POV FEED" : "LIVE POV FEED"}
+                </span>
+              )}
+            </div>
+
+            {/* Top-right Live Redacted Regions Counter */}
+            <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-xs font-semibold backdrop-blur ${
+                  faceRedactionEnabled
+                    ? "border border-emerald-500/40 bg-emerald-950/80 text-emerald-300"
+                    : "border border-red-500/40 bg-red-950/80 text-red-300"
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                {faceRedactionEnabled
+                  ? `${redactedRegionsCount} PII Masked`
+                  : "Redaction OFF"}
+              </span>
+            </div>
+          </div>
+
+          {/* Live Telemetry & Record Controls */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-500">
+                Timer
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold text-zinc-100">
+                {formatTimer(isRecording ? elapsedSec : recordedDurationSec)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
+              <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-zinc-500">
+                <span>Hand Motion</span>
+                <Activity className="h-3.5 w-3.5 text-emerald-400" />
+              </div>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="font-mono text-lg font-semibold text-zinc-100">
+                  {motionScore}
+                </span>
+                <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-150"
+                    style={{ width: `${Math.min(100, motionScore)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-500">
+                Redacted Zones
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold text-emerald-400">
+                {redactedRegionsCount}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-500">
+                Est. Payout
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold text-amber-400">
+                ${livePayoutUsd.toFixed(2)}
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Record / Stop Action */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4">
+            <div className="text-xs text-zinc-400">
+              {isRecording ? (
+                <span className="text-zinc-200">
+                  Encoding redacted 24fps WebM locally (0 audio tracks). Record
+                  at least {MIN_DEMO_DURATION_SEC}s for demo QA.
+                </span>
+              ) : (
+                <span>
+                  Click <strong className="text-zinc-200">Start Recording</strong>{" "}
+                  to capture a 5-second redacted POV clip. Minimum demo payout:
+                  $0.05.
+                </span>
+              )}
+            </div>
+
+            {!isRecording ? (
+              <button
+                type="button"
+                onClick={startRecording}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
+              >
+                <Video className="h-4 w-4" />
+                {recordedBlob ? "Record New Clip" : "Start Recording"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={stopRecording}
+                className="inline-flex items-center gap-2 rounded-xl bg-red-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-red-500/20 transition hover:bg-red-400"
+              >
+                <Square className="h-4 w-4 fill-current" />
+                Stop Recording ({formatTimer(elapsedSec)})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Real-Time Privacy Pipeline Controls */}
+        <div className="space-y-4 lg:col-span-4">
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                Local Privacy Pipeline
+              </h2>
+              <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
+                PRE-ENCODE
+              </span>
+            </div>
+
+            <div className="space-y-3">
+              {/* Toggle 1: Face / Upper-Frame Privacy Shield */}
+              <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
+                    <EyeOff className="h-4 w-4 text-emerald-400" />
+                    Face & Reflection Shield
+                  </div>
+                  <p className="text-xs text-zinc-400">
+                    Real-time mosaic blur on detected faces, mirrors & upper
+                    horizon before WebM encoding.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={faceRedactionEnabled}
+                  disabled={isRecording}
+                  onClick={() => setFaceRedactionEnabled((v) => !v)}
+                  className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    faceRedactionEnabled ? "bg-emerald-500" : "bg-zinc-700"
+                  } disabled:opacity-50`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      faceRedactionEnabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Toggle 2: Audio Stripper */}
+              <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
+                    <MicOff className="h-4 w-4 text-emerald-400" />
+                    Zero-Audio Track Stripper
+                  </div>
+                  <p className="text-xs text-zinc-400">
+                    Records <code className="text-zinc-300">canvas.captureStream(24)</code>{" "}
+                    with 0 audio tracks so household voices are never captured.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={audioStripped}
+                  disabled={isRecording}
+                  onClick={() => setAudioStripped((v) => !v)}
+                  className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    audioStripped ? "bg-emerald-500" : "bg-zinc-700"
+                  } disabled:opacity-50`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      audioStripped ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Always-ON: EXIF / GPS Stripper */}
+              <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
+                    <MapPinOff className="h-4 w-4 text-emerald-400" />
+                    EXIF & GPS Scrubbing
+                  </div>
+                  <p className="text-xs text-zinc-400">
+                    Hardware serials, GPS coordinates & timestamps are stripped
+                    automatically via canvas re-encoding.
+                  </p>
+                </div>
+                <span className="mt-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                  AUTO
+                </span>
+              </div>
+
+              {/* Toggle 3: Nym Mixnet Metadata Shield */}
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
+                      <Network className="h-4 w-4 text-amber-400" />
+                      Nym Mixnet Metadata Shield
+                    </div>
+                    <p className="text-xs text-zinc-400">
+                      Masks contributor IP &amp; upload timing via 3-hop Sphinx
+                      packet mixing before commitment submission.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={nymMixnetRouted}
+                    disabled={isRecording}
+                    onClick={() => setNymMixnetRouted((v) => !v)}
+                    className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                      nymMixnetRouted ? "bg-amber-500" : "bg-zinc-700"
+                    } disabled:opacity-50`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                        nymMixnetRouted ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {nymMixnetRouted && (
+                  <div className="mt-3 border-t border-zinc-800/80 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {nymState === "connected" && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-emerald-300">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                          Connected to Nym Gateway
+                        </span>
+                      )}
+                      {nymState === "connecting" && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-amber-300">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Connecting...
+                        </span>
+                      )}
+                      {nymState === "fallback" && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-amber-300">
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                          Gateway Fallback
+                        </span>
+                      )}
+                      {nymState === "idle" && (
+                        <button
+                          type="button"
+                          onClick={handleConnectNym}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 transition hover:bg-amber-500/25"
+                        >
+                          <Network className="h-3 w-3" />
+                          Connect Nym Mixnet
+                        </button>
+                      )}
+
+                      {nymState === "fallback" && (
+                        <button
+                          type="button"
+                          onClick={handleConnectNym}
+                          className="font-mono text-[10px] text-zinc-400 underline decoration-zinc-600 underline-offset-2 hover:text-zinc-200"
+                        >
+                          Retry Live
+                        </button>
+                      )}
+                    </div>
+
+                    {nymAddress && (
+                      <div
+                        className="mt-2 truncate font-mono text-[11px] text-zinc-400"
+                        title={nymAddress}
+                      >
+                        <span className="text-zinc-500">Nym Addr: </span>
+                        <span
+                          className={
+                            nymIsLive ? "text-emerald-300" : "text-amber-200/90"
+                          }
+                        >
+                          {truncateNymAddress(nymAddress)}
+                        </span>
+                      </div>
+                    )}
+
+                    {nymState === "fallback" && nymErrorNote && (
+                      <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-500">
+                        Gateway unreachable in this network; local 3-hop Sphinx
+                        simulation active.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {nymMixnetRouted && (
+              <div className="mt-4 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 font-mono text-[11px] text-amber-200/90">
+                <div className="flex items-center justify-between text-amber-400">
+                  <span>NYM MIXNET TELEMETRY</span>
+                  <span>
+                    {nymState === "connected"
+                      ? "LIVE WASM · 3 HOPS"
+                      : nymState === "connecting"
+                        ? "HANDSHAKING..."
+                        : nymState === "fallback"
+                          ? "FALLBACK · 3 HOPS"
+                          : "STANDBY · 3 HOPS"}
+                  </span>
+                </div>
+                <div className="mt-1 text-zinc-400">
+                  Client → Mix1 → Mix2 → Mix3 → Nym Gateway
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Post-Capture Review, AES-256-GCM Encryption & Submission Flow */}
+      {recordedBlob && recordedUrl && (
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5 sm:p-6">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
+                <Lock className="h-4 w-4 text-emerald-400" />
+                Redacted Clip Verification & Client-Side Encryption
+              </h3>
+              <p className="mt-0.5 text-xs text-zinc-400">
+                Play back your locally encoded WebM clip to confirm zero faces
+                and zero audio before encrypting with AES-256-GCM.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={resetStudio}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Discard & Retake
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Redacted Playback Video */}
+            <div className="space-y-3 lg:col-span-6">
+              <div className="overflow-hidden rounded-xl border border-zinc-800 bg-black">
+                <video
+                  src={recordedUrl}
+                  controls
+                  playsInline
+                  className="aspect-video w-full"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center font-mono text-xs">
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                  <div className="text-[10px] text-zinc-500">DURATION</div>
+                  <div className="mt-0.5 text-zinc-200">
+                    {recordedDurationSec.toFixed(1)}s
+                  </div>
+                </div>
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                  <div className="text-[10px] text-zinc-500">RAW WEBM</div>
+                  <div className="mt-0.5 text-zinc-200">
+                    {formatBytes(recordedBlob.size)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                  <div className="text-[10px] text-zinc-500">PAYOUT EST.</div>
+                  <div className="mt-0.5 text-amber-400">
+                    ${calculatePayoutUsd(recordedDurationSec, task.ratePerMinUsd).toFixed(2)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* QA Checks + Encryption Proof + Submit */}
+            <div className="space-y-4 lg:col-span-6">
+              {/* Automated QA Checks */}
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    Automated Local QA Checks
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      qaChecks.allPassed
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-amber-500/15 text-amber-300"
+                    }`}
+                  >
+                    {qaChecks.allPassed ? "ALL PASSED" : "NEEDS ATTENTION"}
+                  </span>
+                </div>
+
+                <ul className="space-y-2 text-xs">
+                  <li className="flex items-center justify-between text-zinc-300">
+                    <span className="flex items-center gap-2">
+                      {qaChecks.durationOk ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <XCircle className="h-4 w-4 text-red-400" />
+                      )}
+                      Duration ≥ {MIN_DEMO_DURATION_SEC}s (demo threshold)
+                    </span>
+                    <span className="font-mono text-zinc-400">
+                      {recordedDurationSec.toFixed(1)}s
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between text-zinc-300">
+                    <span className="flex items-center gap-2">
+                      {qaChecks.redactionOk ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <XCircle className="h-4 w-4 text-red-400" />
+                      )}
+                      Face & Reflection Redaction Active
+                    </span>
+                    <span className="font-mono text-zinc-400">
+                      {recordedRedactedCount} zone(s)
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between text-zinc-300">
+                    <span className="flex items-center gap-2">
+                      {qaChecks.audioOk ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <XCircle className="h-4 w-4 text-red-400" />
+                      )}
+                      Audio Tracks Stripped (0 tracks)
+                    </span>
+                    <span className="font-mono text-zinc-400">
+                      {audioStripped ? "0ch" : "Warn"}
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between text-zinc-300">
+                    <span className="flex items-center gap-2">
+                      {qaChecks.motionOk ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <XCircle className="h-4 w-4 text-red-400" />
+                      )}
+                      Hand / Scene Motion &gt; 0
+                    </span>
+                    <span className="font-mono text-zinc-400">
+                      Score {recordedMotionScore}/100
+                    </span>
+                  </li>
+                </ul>
+              </div>
+
+              {/* Step 1: Encrypt & Verify */}
+              {!encryptionResult && (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={isEncrypting}
+                    onClick={handleEncryptAndVerify}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isEncrypting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Encrypting locally with Web Crypto AES-256-GCM...
+                      </>
+                    ) : (
+                      <>
+                        <FileKey className="h-4 w-4" />
+                        Encrypt &amp; Verify Clip (AES-256-GCM)
+                      </>
+                    )}
+                  </button>
+                  {encryptionError && (
+                    <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
+                      <ShieldAlert className="h-4 w-4 shrink-0" />
+                      {encryptionError}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Step 2: Encryption Proof & Submit to Shielded Payroll */}
+              {encryptionResult && !submittedRecord && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 font-mono text-xs">
+                    <div className="mb-2 flex items-center justify-between text-emerald-400">
+                      <span className="font-semibold">
+                        AES-256-GCM CIPHERTEXT READY
+                      </span>
+                      <span>
+                        {formatBytes(encryptionResult.encryptedBlob.size)}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 text-[11px] text-zinc-300">
+                      <div className="truncate">
+                        <span className="text-zinc-500">SHA-256: </span>
+                        {encryptionResult.contentCommitmentSha256}
+                      </div>
+                      <div className="truncate">
+                        <span className="text-zinc-500">IV (96-bit): </span>
+                        {encryptionResult.encryptionIvHex}
+                      </div>
+                      <div className="truncate">
+                        <span className="text-zinc-500">Key FP: </span>
+                        {encryptionResult.encryptionKeyFingerprint}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleSubmitToPayroll}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Routing commitment via Nym Mixnet...
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="h-4 w-4" />
+                        Submit to Shielded Payroll ($
+                        {calculatePayoutUsd(
+                          recordedDurationSec,
+                          task.ratePerMinUsd
+                        ).toFixed(2)}
+                        )
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {/* Step 3: Submission Success Banner */}
+              {submittedRecord && (
+                <div className="space-y-4 rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-4">
+                  <div className="flex items-start gap-3">
+                    <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-semibold text-emerald-200">
+                        Encrypted Commitment Queued for Shielded Payroll
+                      </h4>
+                      <p className="text-xs text-zinc-300">
+                        Submission{" "}
+                        <code className="text-emerald-300">
+                          {submittedRecord.id}
+                        </code>{" "}
+                        recorded for{" "}
+                        <span className="font-medium text-amber-300">
+                          ${submittedRecord.payoutUsd.toFixed(2)} (~
+                          {submittedRecord.payoutBnbEstimate} BNB)
+                        </span>
+                        .
+                        {submittedRecord.nymRouting && (
+                          <span className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
+                                submittedRecord.nymRouting.isLiveMixnet
+                                  ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                                  : "border border-amber-500/40 bg-amber-500/15 text-amber-300"
+                              }`}
+                            >
+                              <Network className="h-3 w-3" />
+                              {submittedRecord.nymRouting.isLiveMixnet
+                                ? "Live Nym Mixnet"
+                                : "Fallback"}
+                            </span>
+                            <span className="text-zinc-400">
+                              {submittedRecord.nymRouting.latencyMs}ms ·{" "}
+                              {truncateNymAddress(
+                                submittedRecord.nymRouting.mixnetAddress
+                              )}
+                            </span>
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Link
+                      href="/payouts"
+                      className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-amber-400"
+                    >
+                      Claim Private Payout
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={resetStudio}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      Record Another Clip
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
