@@ -427,14 +427,16 @@ export default function PayoutsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-7xl px-3 py-6 sm:px-6 sm:py-10 lg:px-8">
       {/* Header */}
-      <div className="border-b border-zinc-800 pb-8">
-        <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-xs text-amber-300">
-          <Lock className="h-3.5 w-3.5" />
-          <span>BNB Smart Chain Testnet · Nym + AnomaPay Shielded</span>
+      <div className="border-b border-zinc-800 pb-6 sm:pb-8">
+        <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-[11px] text-amber-300 sm:text-xs">
+          <Lock className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            BNB Smart Chain Testnet · Nym + AnomaPay Shielded
+          </span>
         </div>
-        <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-100">
+        <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
           Private Payouts &amp; Shielded Wallet
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-zinc-400">
@@ -445,15 +447,15 @@ export default function PayoutsPage() {
       </div>
 
       {/* Top Row: Shielded Keyring + Settlement Method (Gasless Mobile-First + External Wallet) */}
-      <div className="mt-8 grid gap-6 lg:grid-cols-2">
+      <div className="mt-6 grid gap-5 sm:mt-8 sm:gap-6 lg:grid-cols-2">
         {/* Shielded Keyring Card */}
-        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+        <section className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:p-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
                 <KeyRound className="h-5 w-5" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-base font-semibold text-zinc-100">
                   4-Key Shielded Keyring
                 </h2>
@@ -467,7 +469,7 @@ export default function PayoutsPage() {
               type="button"
               onClick={handleRegenerateKeyring}
               disabled={generatingKeyring}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950/80 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+              className="inline-flex min-h-[38px] w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950/80 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50 sm:w-auto"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${generatingKeyring ? "animate-spin" : ""}`}
@@ -477,26 +479,26 @@ export default function PayoutsPage() {
           </div>
 
           {keyring ? (
-            <div className="mt-5">
+            <div className="mt-5 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
                   Checksummed Shielded PayAddress
                 </label>
                 {keyring.sdkBacked && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300">
-                    <ShieldCheck className="h-3 w-3" />
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
                     <span>AnomaPay SDK (135-byte CRC32 PayAddress)</span>
                   </span>
                 )}
               </div>
-              <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-zinc-950/90 px-3.5 py-2.5">
-                <code className="flex-1 truncate font-mono text-xs text-emerald-300">
+              <div className="mt-1.5 flex min-w-0 items-center gap-2 rounded-xl border border-emerald-500/25 bg-zinc-950/90 px-3 py-2.5 sm:px-3.5">
+                <code className="min-w-0 flex-1 truncate font-mono text-xs text-emerald-300">
                   {keyring.payAddress}
                 </code>
                 <button
                   type="button"
                   onClick={handleCopyPayAddress}
-                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 hover:text-zinc-100"
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 hover:text-zinc-100"
                 >
                   {copiedKey ? (
                     <>
@@ -515,12 +517,12 @@ export default function PayoutsPage() {
               <button
                 type="button"
                 onClick={() => setShowKeys((prev) => !prev)}
-                className="mt-4 inline-flex items-center gap-1.5 font-mono text-xs text-zinc-400 hover:text-zinc-200"
+                className="mt-4 inline-flex min-h-[36px] items-center gap-1.5 text-left font-mono text-xs text-zinc-400 hover:text-zinc-200"
               >
                 {showKeys ? (
-                  <ChevronUp className="h-4 w-4" />
+                  <ChevronUp className="h-4 w-4 shrink-0" />
                 ) : (
-                  <ChevronDown className="h-4 w-4" />
+                  <ChevronDown className="h-4 w-4 shrink-0" />
                 )}
                 <span>
                   {showKeys
@@ -530,26 +532,26 @@ export default function PayoutsPage() {
               </button>
 
               {showKeys && (
-                <div className="mt-3 grid gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">
-                  <div>
+                <div className="mt-3 grid min-w-0 gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">
+                  <div className="min-w-0">
                     <span className="text-zinc-500">Authority Key:</span>
                     <p className="mt-0.5 break-all text-zinc-300">
                       {keyring.authorityKeyHex}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-zinc-500">Nullifier Key:</span>
                     <p className="mt-0.5 break-all text-amber-300/90">
                       {keyring.nullifierKeyHex}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-zinc-500">Discovery Key:</span>
                     <p className="mt-0.5 break-all text-zinc-300">
                       {keyring.discoveryKeyHex}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-zinc-500">Encryption Key:</span>
                     <p className="mt-0.5 break-all text-emerald-300/90">
                       {keyring.encryptionKeyHex}
@@ -567,17 +569,17 @@ export default function PayoutsPage() {
         </section>
 
         {/* Settlement Rail Card: Gasless Mobile-First Default + WalletConnect / Mobile Deep Links / EIP-6963 */}
-        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+        <section className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:p-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
                 {useGaslessDefault ? (
                   <Zap className="h-5 w-5" />
                 ) : (
                   <Wallet className="h-5 w-5" />
                 )}
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-base font-semibold text-zinc-100">
                   BNB Smart Chain Settlement
                 </h2>
@@ -590,7 +592,7 @@ export default function PayoutsPage() {
             <button
               type="button"
               onClick={() => setUseGaslessDefault((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-medium transition ${
+              className={`inline-flex min-h-[38px] w-full shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[11px] font-medium transition sm:w-auto sm:py-1 ${
                 useGaslessDefault
                   ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                   : "border-amber-500/40 bg-amber-500/15 text-amber-300"
@@ -598,22 +600,22 @@ export default function PayoutsPage() {
             >
               {useGaslessDefault ? (
                 <>
-                  <Zap className="h-3 w-3" />
+                  <Zap className="h-3 w-3 shrink-0" />
                   <span>Gasless Mode: ON</span>
                 </>
               ) : (
                 <>
-                  <Wallet className="h-3 w-3" />
+                  <Wallet className="h-3 w-3 shrink-0" />
                   <span>Self-Custody Wallet</span>
                 </>
               )}
             </button>
           </div>
 
-          <div className="mt-5 space-y-3">
+          <div className="mt-5 min-w-0 space-y-3">
             {/* Gasless / Walletless Info Box (Works on any phone with zero crypto apps) */}
             {useGaslessDefault && (
-              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5 text-xs text-zinc-300">
+              <div className="min-w-0 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5 text-xs text-zinc-300">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-emerald-300">
                     No Mobile Wallet Needed (Gasless Shielded Payout)
@@ -640,7 +642,7 @@ export default function PayoutsPage() {
                     <>
                       Settle straight into your built-in AnomaPay PayAddress
                       without installing a wallet app. (Add{" "}
-                      <code className="font-mono text-zinc-300">
+                      <code className="break-all font-mono text-zinc-300">
                         BSC_TESTNET_RELAYER_PRIVATE_KEY
                       </code>{" "}
                       in Vercel to broadcast live gasless BscScan Testnet txs.)
@@ -652,12 +654,12 @@ export default function PayoutsPage() {
 
             {/* Connected External Wallet Status */}
             {walletState && (
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+              <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-mono text-zinc-400">
                     {walletState.walletName}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
                         walletState.isCorrectChain
@@ -676,13 +678,13 @@ export default function PayoutsPage() {
                       type="button"
                       onClick={handleDisconnectWallet}
                       title="Disconnect wallet"
-                      className="rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+                      className="rounded p-1.5 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
-                <p className="mt-1.5 truncate font-mono text-xs text-zinc-200">
+                <p className="mt-1.5 min-w-0 truncate font-mono text-xs text-zinc-200">
                   {walletState.address}
                 </p>
 
@@ -691,7 +693,7 @@ export default function PayoutsPage() {
                     type="button"
                     onClick={handleSwitchChain}
                     disabled={switchingChain}
-                    className="mt-3 inline-flex items-center gap-2 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+                    className="mt-3 inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50 sm:w-auto"
                   >
                     {switchingChain ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -705,7 +707,7 @@ export default function PayoutsPage() {
             )}
 
             {walletError && (
-              <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              <p className="break-words rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
                 {walletError}
               </p>
             )}
@@ -723,12 +725,12 @@ export default function PayoutsPage() {
                     type="button"
                     onClick={() => handleConnectInjected(w)}
                     disabled={connectingWalletId !== null}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
                   >
                     {connectingWalletId === w.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     ) : (
-                      <Wallet className="h-3.5 w-3.5" />
+                      <Wallet className="h-3.5 w-3.5 shrink-0" />
                     )}
                     <span>{w.name}</span>
                   </button>
@@ -744,12 +746,12 @@ export default function PayoutsPage() {
                       ? "Connect via WalletConnect v2 (MetaMask, Trust, Binance, OKX)"
                       : "Set NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID in Vercel to enable WalletConnect v2"
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-50"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-50"
                 >
                   {connectingWalletId === "walletconnect" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                   ) : (
-                    <QrCode className="h-3.5 w-3.5" />
+                    <QrCode className="h-3.5 w-3.5 shrink-0" />
                   )}
                   <span>WalletConnect</span>
                 </button>
@@ -759,16 +761,16 @@ export default function PayoutsPage() {
                   <>
                     <a
                       href={deepLinks.metamask}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20"
                     >
-                      <Smartphone className="h-3.5 w-3.5" />
+                      <Smartphone className="h-3.5 w-3.5 shrink-0" />
                       <span>Open in MetaMask</span>
                     </a>
                     <a
                       href={deepLinks.trust}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:border-zinc-600"
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:border-zinc-600"
                     >
-                      <Smartphone className="h-3.5 w-3.5" />
+                      <Smartphone className="h-3.5 w-3.5 shrink-0" />
                       <span>Open in Trust Wallet</span>
                     </a>
                   </>
@@ -778,7 +780,7 @@ export default function PayoutsPage() {
                   href={BSC_TESTNET_CONFIG.explorerUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-1 font-mono text-xs text-zinc-400 hover:text-zinc-200"
+                  className="inline-flex min-h-[40px] items-center gap-1 px-2 font-mono text-xs text-zinc-400 hover:text-zinc-200"
                 >
                   <span>BscScan</span>
                   <ExternalLink className="h-3 w-3" />
@@ -790,9 +792,9 @@ export default function PayoutsPage() {
       </div>
 
       {/* Pending Earnings Queue */}
-      <section className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
+      <section className="mt-6 min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:mt-8 sm:p-6">
         <div className="flex flex-col justify-between gap-4 border-b border-zinc-800 pb-5 md:flex-row md:items-center">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-lg font-semibold text-zinc-100">
               Pending Earnings Queue
             </h2>
@@ -802,21 +804,21 @@ export default function PayoutsPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-6 rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-2.5">
-            <div>
+          <div className="grid w-full grid-cols-2 gap-4 rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-3 md:flex md:w-auto md:items-center md:gap-6 md:py-2.5">
+            <div className="min-w-0">
               <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
                 Total Owed (USD)
               </p>
-              <p className="font-mono text-xl font-bold text-emerald-400">
+              <p className="truncate font-mono text-xl font-bold text-emerald-400">
                 ${totalPendingUsd.toFixed(2)}
               </p>
             </div>
-            <div className="h-8 w-px bg-zinc-800" />
-            <div>
+            <div className="hidden h-8 w-px bg-zinc-800 md:block" />
+            <div className="min-w-0 border-l border-zinc-800 pl-4 md:border-l-0 md:pl-0">
               <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
                 Est. Payout (tBNB)
               </p>
-              <p className="font-mono text-xl font-bold text-amber-300">
+              <p className="truncate font-mono text-xl font-bold text-amber-300">
                 {totalPendingBnb.toFixed(5)}
               </p>
             </div>
@@ -830,7 +832,7 @@ export default function PayoutsPage() {
             </p>
             <Link
               href="/tasks"
-              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+              className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
             >
               <span>Record a POV Clip to Earn</span>
             </Link>
@@ -841,9 +843,9 @@ export default function PayoutsPage() {
               {pendingSubmissions.map((sub) => (
                 <div
                   key={sub.id}
-                  className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
+                  className="flex min-w-0 flex-col justify-between gap-3 p-3.5 sm:flex-row sm:items-center sm:p-4"
                 >
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-zinc-100">
                         {sub.taskTitle}
@@ -879,12 +881,12 @@ export default function PayoutsPage() {
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 font-mono text-xs text-zinc-500">
+                    <p className="mt-1 break-words font-mono text-xs text-zinc-500">
                       {sub.labAlias} · {sub.durationSec}s · SHA-256{" "}
                       {truncateHash(sub.contentCommitmentSha256, 8, 6)}
                     </p>
                   </div>
-                  <div className="text-left sm:text-right">
+                  <div className="shrink-0 text-left sm:text-right">
                     <p className="font-mono text-sm font-semibold text-emerald-400">
                       ${sub.payoutUsd.toFixed(2)}
                     </p>
@@ -897,10 +899,10 @@ export default function PayoutsPage() {
             </div>
 
             {/* Unified Always-On Privacy Stack + Settle CTA */}
-            <div className="mt-5 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-              <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 font-mono text-xs text-emerald-300">
-                <Network className="h-3.5 w-3.5 text-cyan-300" />
-                <span>
+            <div className="mt-5 flex flex-col justify-between gap-3 sm:gap-4 lg:flex-row lg:items-center">
+              <div className="inline-flex min-w-0 items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 font-mono text-xs text-emerald-300">
+                <Network className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                <span className="min-w-0">
                   Privacy Stack: <strong>Nym Mixnet + AnomaPay Shielded</strong>{" "}
                   (Always On)
                 </span>
@@ -910,16 +912,16 @@ export default function PayoutsPage() {
                 type="button"
                 onClick={handleSettlePrivately}
                 disabled={settling || !keyring}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:opacity-50"
+                className="inline-flex min-h-[48px] w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:opacity-50 lg:w-auto"
               >
                 {settling ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                     <span>Settling Shielded Commitment...</span>
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="h-4 w-4" />
+                    <ShieldCheck className="h-4 w-4 shrink-0" />
                     <span>
                       {useGaslessDefault
                         ? "Claim Gasless Private Payout"
@@ -933,17 +935,19 @@ export default function PayoutsPage() {
         )}
 
         {settleError && (
-          <p className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          <p className="mt-4 break-words rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
             {settleError}
           </p>
         )}
 
         {settleSuccessId && (
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>
+          <div className="mt-4 flex min-w-0 items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="min-w-0 break-words">
               Shielded settlement completed! Receipt{" "}
-              <code className="font-mono font-semibold">{settleSuccessId}</code>{" "}
+              <code className="break-all font-mono font-semibold">
+                {settleSuccessId}
+              </code>{" "}
               is ready below with selective disclosure proof.
             </span>
           </div>
@@ -951,9 +955,9 @@ export default function PayoutsPage() {
       </section>
 
       {/* Settlement Receipts & Privacy Explorer Comparison */}
-      <section className="mt-8">
-        <div className="mb-4 flex items-center justify-between">
-          <div>
+      <section className="mt-6 min-w-0 sm:mt-8">
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+          <div className="min-w-0">
             <h2 className="text-lg font-semibold text-zinc-100">
               Settlement Receipts &amp; Privacy Explorer Comparison
             </h2>
@@ -962,13 +966,13 @@ export default function PayoutsPage() {
               selective-disclosure receipt.
             </p>
           </div>
-          <span className="font-mono text-xs text-zinc-500">
+          <span className="shrink-0 font-mono text-xs text-zinc-500">
             {receipts.length} settled receipt{receipts.length === 1 ? "" : "s"}
           </span>
         </div>
 
         {receipts.length === 0 ? (
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-10 text-center text-sm text-zinc-500">
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-8 text-center text-sm text-zinc-500 sm:p-10">
             No shielded settlements yet. Claim a pending clip above to inspect
             the public vs. private explorer breakdown.
           </div>
@@ -977,11 +981,11 @@ export default function PayoutsPage() {
             {receipts.map((receipt) => (
               <div
                 key={receipt.id}
-                className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70"
+                className="min-w-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950/60 px-5 py-3.5">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="font-mono text-xs font-semibold text-zinc-200">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-zinc-800 bg-zinc-950/60 px-4 py-3 sm:px-5 sm:py-3.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="break-all font-mono text-xs font-semibold text-zinc-200">
                       {receipt.id}
                     </span>
                     <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
@@ -1005,9 +1009,9 @@ export default function PayoutsPage() {
                 {/* Split View */}
                 <div className="grid divide-y divide-zinc-800 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
                   {/* Left: What Public BscScan Sees */}
-                  <div className="p-5">
+                  <div className="min-w-0 p-4 sm:p-5">
                     <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
-                      <Eye className="h-4 w-4" />
+                      <Eye className="h-4 w-4 shrink-0" />
                       <span>What Public BscScan Sees</span>
                     </div>
                     <p className="mt-1.5 text-xs text-zinc-400">
@@ -1015,11 +1019,16 @@ export default function PayoutsPage() {
                       or personal earnings.
                     </p>
 
-                    <dl className="mt-4 space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">
-                      <div className="flex flex-col gap-0.5">
+                    <dl className="mt-4 min-w-0 space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">
+                      <div className="flex min-w-0 flex-col gap-0.5">
                         <dt className="text-zinc-500">Transaction Hash</dt>
-                        <dd className="flex items-center justify-between gap-2 text-zinc-200">
-                          <span className="truncate">{receipt.txHash}</span>
+                        <dd className="flex min-w-0 items-center justify-between gap-2 text-zinc-200">
+                          <span
+                            className="min-w-0 flex-1 truncate"
+                            title={receipt.txHash}
+                          >
+                            {receipt.txHash}
+                          </span>
                           {receipt.isLiveTestnetTx && (
                             <a
                               href={`${BSC_TESTNET_CONFIG.explorerUrl}/tx/${receipt.txHash}`}
@@ -1033,21 +1042,27 @@ export default function PayoutsPage() {
                           )}
                         </dd>
                       </div>
-                      <div className="flex flex-col gap-0.5">
+                      <div className="flex min-w-0 flex-col gap-0.5">
                         <dt className="text-zinc-500">Shielded Pool Commitment</dt>
-                        <dd className="truncate text-emerald-300/90">
+                        <dd
+                          className="min-w-0 truncate text-emerald-300/90"
+                          title={receipt.poolCommitment}
+                        >
                           {receipt.poolCommitment}
                         </dd>
                       </div>
-                      <div className="flex flex-col gap-0.5">
+                      <div className="flex min-w-0 flex-col gap-0.5">
                         <dt className="text-zinc-500">Nullifier Hash</dt>
-                        <dd className="truncate text-amber-300/90">
+                        <dd
+                          className="min-w-0 truncate text-amber-300/90"
+                          title={receipt.nullifierHash}
+                        >
                           {receipt.nullifierHash}
                         </dd>
                       </div>
-                      <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2 text-[11px] text-zinc-500">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-zinc-800/80 pt-2 text-[11px] text-zinc-500">
                         <span>Contributor Identity / Clip Metadata</span>
-                        <span className="inline-flex items-center gap-1 text-emerald-400">
+                        <span className="inline-flex shrink-0 items-center gap-1 text-emerald-400">
                           <EyeOff className="h-3 w-3" />
                           REDACTED / UNLINKABLE
                         </span>
@@ -1056,18 +1071,18 @@ export default function PayoutsPage() {
                   </div>
 
                   {/* Right: Private Selective Disclosure Receipt */}
-                  <div className="p-5">
-                    <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 p-4 sm:p-5">
+                    <div className="flex flex-col items-start gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                        <ShieldCheck className="h-4 w-4" />
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
                         <span>Private Selective Disclosure Receipt</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleDownloadAuditProof(receipt)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-mono text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                        className="inline-flex min-h-[38px] w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-mono text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20 sm:w-auto"
                       >
-                        <Download className="h-3.5 w-3.5" />
+                        <Download className="h-3.5 w-3.5 shrink-0" />
                         <span>Download Audit Proof (JSON)</span>
                       </button>
                     </div>
@@ -1076,29 +1091,35 @@ export default function PayoutsPage() {
                       personal accounting or optional tax audit disclosure.
                     </p>
 
-                    <dl className="mt-4 space-y-2.5 rounded-xl border border-emerald-500/20 bg-zinc-950/80 p-3.5 font-mono text-xs">
-                      <div className="flex items-center justify-between">
+                    <dl className="mt-4 min-w-0 space-y-2.5 rounded-xl border border-emerald-500/20 bg-zinc-950/80 p-3.5 font-mono text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <dt className="text-zinc-500">Total Settled</dt>
                         <dd className="font-semibold text-emerald-400">
                           ${receipt.totalAmountUsd.toFixed(2)} ({receipt.totalAmountBnb.toFixed(5)} tBNB)
                         </dd>
                       </div>
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <dt className="text-zinc-500">Clips Settled</dt>
                         <dd className="text-zinc-200">
                           {receipt.submissionIds.length} verified clip
                           {receipt.submissionIds.length === 1 ? "" : "s"}
                         </dd>
                       </div>
-                      <div className="flex flex-col gap-0.5">
+                      <div className="flex min-w-0 flex-col gap-0.5">
                         <dt className="text-zinc-500">Recipient PayAddress</dt>
-                        <dd className="truncate text-zinc-300">
+                        <dd
+                          className="min-w-0 truncate text-zinc-300"
+                          title={receipt.recipientPayAddress}
+                        >
                           {receipt.recipientPayAddress}
                         </dd>
                       </div>
-                      <div className="flex flex-col gap-0.5">
+                      <div className="flex min-w-0 flex-col gap-0.5">
                         <dt className="text-zinc-500">Selective Disclosure Proof</dt>
-                        <dd className="truncate text-emerald-300/90">
+                        <dd
+                          className="min-w-0 truncate text-emerald-300/90"
+                          title={receipt.selectiveDisclosureProof}
+                        >
                           {receipt.selectiveDisclosureProof}
                         </dd>
                       </div>

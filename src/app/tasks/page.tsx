@@ -74,15 +74,15 @@ export default function TasksPage() {
   }, [tasks, selectedCategory, searchQuery]);
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-10 lg:px-8">
       {/* Header */}
-      <div className="flex flex-col justify-between gap-4 border-b border-zinc-800 pb-8 md:flex-row md:items-end">
-        <div>
+      <div className="flex flex-col justify-between gap-4 border-b border-zinc-800 pb-6 sm:pb-8 md:flex-row md:items-end">
+        <div className="min-w-0">
           <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 font-mono text-xs text-emerald-300">
-            <Shield className="h-3.5 w-3.5" />
+            <Shield className="h-3.5 w-3.5 shrink-0" />
             <span>Confidential Robotics Bounties</span>
           </div>
-          <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-100">
+          <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
             POV Task Marketplace
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-zinc-400">
@@ -92,29 +92,31 @@ export default function TasksPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-2 font-mono text-[11px] text-zinc-400">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                storageMode === "vercel_blob"
-                  ? "bg-emerald-400"
+        <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="flex w-full items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-2 font-mono text-[11px] text-zinc-400 sm:w-auto sm:justify-start">
+            <span className="inline-flex items-center gap-2">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  storageMode === "vercel_blob"
+                    ? "bg-emerald-400"
+                    : isSyncing
+                      ? "animate-pulse bg-amber-400"
+                      : "bg-zinc-500"
+                }`}
+              />
+              <span>
+                {storageMode === "vercel_blob"
+                  ? "Shared Blob Sync"
                   : isSyncing
-                    ? "animate-pulse bg-amber-400"
-                    : "bg-zinc-500"
-              }`}
-            />
-            <span>
-              {storageMode === "vercel_blob"
-                ? "Shared Blob Sync"
-                : isSyncing
-                  ? "Syncing Bounties..."
-                  : "Local Sync"}
+                    ? "Syncing Bounties..."
+                    : "Local Sync"}
+              </span>
             </span>
             <button
               type="button"
               onClick={() => void syncTasks()}
               disabled={isSyncing}
-              className="ml-1 inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[10px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+              className="ml-1 inline-flex min-h-[32px] items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[10px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
               title="Refresh bounties from shared backend"
             >
               <RefreshCw
@@ -126,18 +128,18 @@ export default function TasksPage() {
 
           <Link
             href="/payouts"
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 sm:w-auto"
           >
             <span>View Private Payouts</span>
-            <ArrowRight className="h-3.5 w-3.5" />
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
           </Link>
         </div>
       </div>
 
       {/* Filters + Search */}
-      <div className="mt-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 inline-flex items-center gap-1.5 font-mono text-xs text-zinc-500">
+      <div className="mt-5 flex flex-col gap-3.5 sm:mt-6 sm:gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap sm:overflow-visible">
+          <span className="mr-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-xs text-zinc-500">
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Category:
           </span>
@@ -148,7 +150,7 @@ export default function TasksPage() {
                 key={category}
                 type="button"
                 onClick={() => setSelectedCategory(category)}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
                   active
                     ? "bg-emerald-500 text-zinc-950 shadow-sm shadow-emerald-500/20"
                     : "border border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
@@ -167,13 +169,13 @@ export default function TasksPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search tasks, labs, chores..."
-            className="w-full rounded-xl border border-zinc-800 bg-zinc-900/80 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/50 focus:outline-none focus:ring-1 focus:ring-emerald-500/40"
+            className="w-full rounded-xl border border-zinc-800 bg-zinc-900/80 py-2.5 pl-10 pr-4 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/50 focus:outline-none focus:ring-1 focus:ring-emerald-500/40 sm:text-sm"
           />
         </div>
       </div>
 
       {/* Results Count */}
-      <div className="mt-5 flex items-center justify-between text-xs text-zinc-500">
+      <div className="mt-5 flex flex-col gap-1 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
         <span className="font-mono">
           Showing {filteredTasks.length} of {tasks.length} active POV bounties
         </span>
@@ -184,7 +186,7 @@ export default function TasksPage() {
 
       {/* Task Cards Grid */}
       {filteredTasks.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-12 text-center">
+        <div className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8 text-center sm:p-12">
           <p className="text-sm font-medium text-zinc-300">
             No POV tasks match your current filters.
           </p>
@@ -194,13 +196,13 @@ export default function TasksPage() {
               setSelectedCategory("All");
               setSearchQuery("");
             }}
-            className="mt-4 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 hover:border-emerald-500/50"
+            className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 hover:border-emerald-500/50"
           >
             Reset Filters
           </button>
         </div>
       ) : (
-        <div className="mt-6 grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-6 grid gap-4 sm:gap-5 md:grid-cols-2 lg:grid-cols-3">
           {filteredTasks.map((task) => {
             const pct = Math.min(
               100,
@@ -209,7 +211,7 @@ export default function TasksPage() {
             return (
               <article
                 key={task.id}
-                className="flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 transition hover:border-zinc-700"
+                className="flex min-w-0 flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 transition hover:border-zinc-700 sm:p-6"
               >
                 <div>
                   {/* Top Row: Category & Privacy Protocol */}
@@ -299,9 +301,9 @@ export default function TasksPage() {
                 <div className="mt-5 pt-2">
                   <Link
                     href={`/record/${task.id}`}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400"
                   >
-                    <Camera className="h-4 w-4" />
+                    <Camera className="h-4 w-4 shrink-0" />
                     <span>Record POV Clip →</span>
                   </Link>
                 </div>

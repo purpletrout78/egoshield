@@ -152,7 +152,7 @@ export default function LabsPage() {
         encryptedBytes,
         sub.encryptionIvHex,
         sub.wrappedKeyBase64,
-        "video/webm"
+        sub.clipMimeType || "video/webm"
       );
       if (decryptedVideoUrl) {
         URL.revokeObjectURL(decryptedVideoUrl);
@@ -231,12 +231,12 @@ export default function LabsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-10 lg:px-8">
       {/* Header */}
-      <div className="border-b border-zinc-800 pb-8">
+      <div className="border-b border-zinc-800 pb-6 sm:pb-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-xs text-amber-300">
-            <FlaskConical className="h-3.5 w-3.5" />
+            <FlaskConical className="h-3.5 w-3.5 shrink-0" />
             <span>Isolated Robotics Lab Console · Confidential Procurement</span>
           </div>
           <Link
@@ -246,7 +246,7 @@ export default function LabsPage() {
             ← Return to EgoShield Home
           </Link>
         </div>
-        <h1 className="mt-3 text-3xl font-bold tracking-tight text-zinc-100">
+        <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
           Robotics Lab Bounty Portal
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-zinc-400">
@@ -257,12 +257,12 @@ export default function LabsPage() {
       </div>
 
       {/* Create Confidential Bounty Form */}
-      <section className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
+      <section className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:mt-8 sm:p-6">
         <div className="flex items-center gap-3 border-b border-zinc-800 pb-4">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
             <PlusCircle className="h-5 w-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <h2 className="text-lg font-semibold text-zinc-100">
               Post a Confidential POV Bounty
             </h2>
@@ -273,9 +273,9 @@ export default function LabsPage() {
           </div>
         </div>
 
-        <form onSubmit={handleCreateBounty} className="mt-6 space-y-5">
-          <div className="grid gap-5 md:grid-cols-2">
-            <div>
+        <form onSubmit={handleCreateBounty} className="mt-5 space-y-5 sm:mt-6">
+          <div className="grid gap-4 sm:gap-5 md:grid-cols-2">
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Task Title
               </label>
@@ -284,11 +284,11 @@ export default function LabsPage() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g., Unloading Dishwasher & Stacking Ceramic Plates"
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Confidential Lab Alias
               </label>
@@ -297,20 +297,20 @@ export default function LabsPage() {
                 value={labAlias}
                 onChange={(e) => setLabAlias(e.target.value)}
                 placeholder="e.g., Confidential Lab #09"
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
               />
             </div>
           </div>
 
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
+          <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Category
               </label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as TaskCategory)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
               >
                 {CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -320,7 +320,7 @@ export default function LabsPage() {
               </select>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Rate ($ USD / min)
               </label>
@@ -330,11 +330,11 @@ export default function LabsPage() {
                 min="0.50"
                 value={ratePerMinUsd}
                 onChange={(e) => setRatePerMinUsd(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-sm text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Target Minutes
               </label>
@@ -344,11 +344,11 @@ export default function LabsPage() {
                 step="5"
                 value={targetMinutes}
                 onChange={(e) => setTargetMinutes(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-sm text-zinc-100 focus:border-emerald-500/50 focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Privacy Stack
               </label>
@@ -359,8 +359,8 @@ export default function LabsPage() {
             </div>
           </div>
 
-          <div className="grid gap-5 md:grid-cols-2">
-            <div>
+          <div className="grid gap-4 sm:gap-5 md:grid-cols-2">
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Manipulation Description
               </label>
@@ -369,11 +369,11 @@ export default function LabsPage() {
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Describe target objects, hand interactions, and edge cases needed for imitation learning..."
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
                 Framing Guidelines (one per line)
               </label>
@@ -381,7 +381,7 @@ export default function LabsPage() {
                 rows={3}
                 value={framingGuidelinesText}
                 onChange={(e) => setFramingGuidelinesText(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-xs text-zinc-200 focus:border-emerald-500/50 focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-200 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
               />
             </div>
           </div>
@@ -394,9 +394,9 @@ export default function LabsPage() {
 
           {createdTask && (
             <div className="flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300 sm:flex-row sm:items-center">
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>
+                <span className="break-words">
                   Published <strong>{createdTask.title}</strong> with escrow
                   commitment{" "}
                   <code className="font-mono">
@@ -417,7 +417,7 @@ export default function LabsPage() {
             <button
               type="submit"
               disabled={isCreatingBounty}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
             >
               {isCreatingBounty ? (
                 <>
@@ -426,7 +426,7 @@ export default function LabsPage() {
                 </>
               ) : (
                 <>
-                  <Lock className="h-4 w-4" />
+                  <Lock className="h-4 w-4 shrink-0" />
                   <span>Fund Escrow &amp; Publish Confidential Bounty</span>
                 </>
               )}
@@ -435,14 +435,14 @@ export default function LabsPage() {
         </form>
       </section>
 
-      {/* Incoming Encrypted Clips Table */}
-      <section className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
+      {/* Incoming Encrypted Clips Table & Mobile Cards */}
+      <section className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:mt-8 sm:p-6">
         <div className="flex flex-col justify-between gap-3 border-b border-zinc-800 pb-4 sm:flex-row sm:items-center">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
               <FileLock2 className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="text-lg font-semibold text-zinc-100">
                 Incoming Encrypted Clips
               </h2>
@@ -456,12 +456,12 @@ export default function LabsPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             {storageMode === "vercel_blob" ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 font-mono text-[11px] font-medium text-emerald-300">
-                <Database className="h-3.5 w-3.5" />
+                <Database className="h-3.5 w-3.5 shrink-0" />
                 <span>Vercel Blob Shared Storage</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1 font-mono text-[11px] font-medium text-zinc-400">
-                <HardDrive className="h-3.5 w-3.5" />
+                <HardDrive className="h-3.5 w-3.5 shrink-0" />
                 <span>Local Ephemeral Store</span>
               </span>
             )}
@@ -470,7 +470,7 @@ export default function LabsPage() {
               type="button"
               onClick={() => void refreshClips()}
               disabled={isRefreshingClips}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRefreshingClips ? "animate-spin" : ""}`}
@@ -486,21 +486,135 @@ export default function LabsPage() {
         </div>
 
         {submissions.length === 0 ? (
-          <div className="py-12 text-center">
+          <div className="py-10 text-center sm:py-12">
             <p className="text-sm text-zinc-400">
               No encrypted clips submitted yet. Record a demo clip from the
               marketplace to see it appear here.
             </p>
             <Link
               href="/record/task_laundry_01"
-              className="mt-4 inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2 text-xs font-semibold text-zinc-200 hover:border-emerald-500/50"
+              className="mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2 text-xs font-semibold text-zinc-200 hover:border-emerald-500/50"
             >
               <span>Launch Demo Recorder</span>
             </Link>
           </div>
         ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[960px] text-left text-xs">
+          <>
+            {/* Mobile Card List (avoids horizontal scrolling on phones/tablets) */}
+            <div className="mt-4 space-y-3 lg:hidden">
+              {submissions.map((sub) => (
+                <article
+                  key={sub.id}
+                  className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold leading-snug text-zinc-100">
+                        {sub.taskTitle}
+                      </h3>
+                      <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                        {sub.labAlias} · {sub.durationSec}s
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                        sub.qa.passed
+                          ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/25"
+                          : "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
+                      }`}
+                    >
+                      Motion {sub.qa.motionScore}/100
+                    </span>
+                  </div>
+
+                  {/* AI Verification Pill */}
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {sub.aiVerification ? (
+                      <span
+                        title={`${sub.aiVerification.detectedAction} — ${sub.aiVerification.reason}`}
+                        className={`inline-flex max-w-full items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[11px] font-medium ${
+                          sub.aiVerification.verified
+                            ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/30"
+                            : "bg-red-500/10 text-red-300 ring-1 ring-red-500/30"
+                        }`}
+                      >
+                        {sub.aiVerification.verified ? (
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <XCircle className="h-3 w-3 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {sub.aiVerification.verified
+                            ? `Verified ${sub.aiVerification.confidence}% · ${truncateAction(
+                                sub.aiVerification.detectedAction,
+                                24
+                              )}`
+                            : `Rejected (${sub.aiVerification.confidence}%)`}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center rounded-full bg-zinc-800/80 px-2.5 py-1 font-mono text-[10px] text-zinc-400">
+                        Not AI Verified
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Privacy Tags & Truncated SHA-256 Commitment */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {sub.privacyChecklist.faceRedactionEnabled && (
+                        <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                          Face Blur
+                        </span>
+                      )}
+                      {sub.privacyChecklist.audioStripped && (
+                        <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                          Muted
+                        </span>
+                      )}
+                      {sub.privacyChecklist.nymMixnetRouted && (
+                        <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                          Nym
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] text-zinc-400">
+                      SHA-256:{" "}
+                      <span className="text-zinc-200">
+                        {sub.contentCommitmentSha256.slice(0, 12)}...
+                      </span>
+                    </span>
+                  </div>
+
+                  {/* Touch-friendly Actions */}
+                  <div className="mt-3.5 flex flex-col gap-2 sm:flex-row">
+                    {sub.encryptedClipUrl && (
+                      <a
+                        href={sub.encryptedClipUrl}
+                        download={`${sub.id}.enc`}
+                        className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 font-mono text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                        title="Download raw AES-256-GCM .enc ciphertext"
+                      >
+                        <Download className="h-4 w-4 shrink-0" />
+                        <span>Download .enc</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openInspector(sub)}
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 font-mono text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+                    >
+                      <Eye className="h-4 w-4 shrink-0" />
+                      <span>Inspect &amp; Decrypt</span>
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="mt-4 hidden overflow-x-auto lg:block">
+              <table className="w-full min-w-[960px] text-left text-xs">
               <thead>
                 <tr className="border-b border-zinc-800 font-mono text-[11px] uppercase tracking-wider text-zinc-500">
                   <th className="py-3 pr-4">Task / Lab</th>
@@ -614,32 +728,33 @@ export default function LabsPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
       </section>
 
       {/* Encrypted Payload Metadata & Decryption Modal */}
       {inspectedSub && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-zinc-800 pb-4">
-              <div>
+          <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-4">
+              <div className="min-w-0">
                 <div className="inline-flex items-center gap-1.5 font-mono text-xs text-emerald-400">
-                  <ShieldCheck className="h-4 w-4" />
+                  <ShieldCheck className="h-4 w-4 shrink-0" />
                   <span>Encrypted Payload &amp; Lab Decryption</span>
                 </div>
-                <h3 className="mt-1 text-lg font-semibold text-zinc-100">
+                <h3 className="mt-1 text-base font-semibold text-zinc-100 sm:text-lg">
                   {inspectedSub.taskTitle}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={closeInspector}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-100"
+                className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-100"
                 aria-label="Close modal"
               >
                 <X className="h-4 w-4" />
@@ -702,44 +817,48 @@ export default function LabsPage() {
             )}
 
             <dl className="mt-4 space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 font-mono text-xs">
-              <div className="flex justify-between gap-4">
-                <dt className="text-zinc-500">Submission ID</dt>
-                <dd className="text-zinc-200">{inspectedSub.id}</dd>
+              <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-4">
+                <dt className="shrink-0 text-zinc-500">Submission ID</dt>
+                <dd className="min-w-0 break-all text-zinc-200 sm:text-right">
+                  {inspectedSub.id}
+                </dd>
               </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-zinc-500">Status</dt>
-                <dd className="text-emerald-400">{inspectedSub.status}</dd>
+              <div className="flex flex-wrap justify-between gap-2 sm:gap-4">
+                <dt className="shrink-0 text-zinc-500">Status</dt>
+                <dd className="min-w-0 break-all text-emerald-400">
+                  {inspectedSub.status}
+                </dd>
               </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-zinc-500">Ciphertext Size / Raw Size</dt>
+              <div className="flex flex-wrap justify-between gap-2 sm:gap-4">
+                <dt className="shrink-0 text-zinc-500">Ciphertext Size / Raw Size</dt>
                 <dd className="text-zinc-200">
                   {formatBytes(inspectedSub.encryptedSizeBytes)} /{" "}
                   {formatBytes(inspectedSub.videoSizeBytes)}
                 </dd>
               </div>
-              <div>
+              <div className="min-w-0">
                 <dt className="text-zinc-500">SHA-256 Content Commitment</dt>
-                <dd className="mt-1 break-all text-emerald-300">
+                <dd className="mt-1 min-w-0 break-all text-emerald-300">
                   {inspectedSub.contentCommitmentSha256}
                 </dd>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                <div>
+                <div className="min-w-0">
                   <dt className="text-zinc-500">AES-256-GCM IV (Hex)</dt>
-                  <dd className="mt-1 break-all text-zinc-300">
+                  <dd className="mt-1 min-w-0 break-all text-zinc-300">
                     {inspectedSub.encryptionIvHex}
                   </dd>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <dt className="text-zinc-500">Key Fingerprint</dt>
-                  <dd className="mt-1 break-all text-amber-300">
+                  <dd className="mt-1 min-w-0 break-all text-amber-300">
                     {inspectedSub.encryptionKeyFingerprint}
                   </dd>
                 </div>
               </div>
               <div className="border-t border-zinc-800 pt-3">
                 <dt className="text-zinc-500">QA Assessment</dt>
-                <dd className="mt-1 text-zinc-300">
+                <dd className="mt-1 break-words text-zinc-300">
                   Motion Score {inspectedSub.qa.motionScore}/100 ·{" "}
                   {inspectedSub.qa.redactedRegionsCount} redacted regions ·{" "}
                   {inspectedSub.qa.notes}
@@ -762,13 +881,13 @@ export default function LabsPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
                   <a
                     href={inspectedSub.encryptedClipUrl}
                     download={`${inspectedSub.id}.enc`}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 font-mono text-xs font-semibold text-zinc-200 transition hover:border-amber-500/50 hover:text-amber-200"
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 font-mono text-xs font-semibold text-zinc-200 transition hover:border-amber-500/50 hover:text-amber-200 sm:w-auto"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <Download className="h-3.5 w-3.5 shrink-0" />
                     <span>Download .enc Ciphertext</span>
                   </a>
 
@@ -776,7 +895,7 @@ export default function LabsPage() {
                     type="button"
                     disabled={isDecrypting || !inspectedSub.wrappedKeyBase64}
                     onClick={() => void handleDecryptPreview(inspectedSub)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                   >
                     {isDecrypting ? (
                       <>
@@ -785,7 +904,7 @@ export default function LabsPage() {
                       </>
                     ) : (
                       <>
-                        <Unlock className="h-3.5 w-3.5" />
+                        <Unlock className="h-3.5 w-3.5 shrink-0" />
                         <span>
                           {decryptedVideoUrl
                             ? "Re-Decrypt Preview"
@@ -811,12 +930,14 @@ export default function LabsPage() {
 
                 {decryptedVideoUrl && (
                   <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between font-mono text-[11px] text-emerald-300">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-emerald-300">
                       <span className="inline-flex items-center gap-1.5">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                         Decrypted In-Browser (Face-Redacted · Audio-Free)
                       </span>
-                      <span className="text-zinc-500">video/webm</span>
+                      <span className="text-zinc-500">
+                        {inspectedSub.clipMimeType || "video/webm"}
+                      </span>
                     </div>
                     <div className="overflow-hidden rounded-xl border border-emerald-500/30 bg-black">
                       <video
@@ -835,7 +956,7 @@ export default function LabsPage() {
               <button
                 type="button"
                 onClick={closeInspector}
-                className="rounded-xl bg-zinc-800 px-4 py-2 text-xs font-semibold text-zinc-100 hover:bg-zinc-700"
+                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-zinc-800 px-4 py-2 text-xs font-semibold text-zinc-100 hover:bg-zinc-700 sm:w-auto"
               >
                 Close Inspector
               </button>

@@ -63,6 +63,7 @@ export interface SubmissionRecord {
   encryptionKeyFingerprint: string;
   wrappedKeyBase64?: string;
   encryptedClipUrl?: string;
+  clipMimeType?: string;
   privacyChecklist: PrivacyChecklist;
   qa: QaMetrics;
   aiVerification?: AiVerificationResult;

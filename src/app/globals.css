@@ -17,6 +17,22 @@ body {
   background-color: #09090b;
   color: #f4f4f5;
   min-height: 100%;
+  overflow-x: clip;
+}
+
+/* Hide scrollbars on horizontal mobile chip scrollers */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe-area bottom padding for fixed mobile bars */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 /* Subtle industrial grid background utility */

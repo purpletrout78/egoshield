@@ -9,6 +9,8 @@ import {
   Brain,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Cpu,
   EyeOff,
@@ -565,6 +567,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const [faceRedactionEnabled, setFaceRedactionEnabled] = useState(true);
   const [audioStripped, setAudioStripped] = useState(true);
   const [nymMixnetRouted, setNymMixnetRouted] = useState(true);
+  const [mobilePrivacyOpen, setMobilePrivacyOpen] = useState(false);
 
   // Nym Mixnet client state
   const [nymState, setNymState] = useState<NymConnectionState>("idle");
@@ -593,6 +596,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
+  const [recordedMimeType, setRecordedMimeType] = useState<string>("video/webm");
   const [recordedDurationSec, setRecordedDurationSec] = useState(0);
   const [recordedMotionScore, setRecordedMotionScore] = useState(0);
   const [recordedRedactedCount, setRecordedRedactedCount] = useState(0);
@@ -621,6 +625,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordedMimeTypeRef = useRef<string>("video/webm");
   const chunksRef = useRef<Blob[]>([]);
   const rafRef = useRef<number | null>(null);
   const recordStartMsRef = useRef<number>(0);
@@ -1159,15 +1164,35 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       "video/webm;codecs=vp9",
       "video/webm;codecs=vp8",
       "video/webm",
+      "video/mp4",
     ];
     const mimeType =
-      typeof MediaRecorder !== "undefined"
+      typeof MediaRecorder !== "undefined" &&
+      typeof MediaRecorder.isTypeSupported === "function"
         ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? ""
         : "";
 
-    const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2_500_000 })
-      : new MediaRecorder(stream);
+    let recorder: MediaRecorder;
+    if (mimeType) {
+      try {
+        recorder = new MediaRecorder(stream, {
+          mimeType,
+          videoBitsPerSecond: 2_500_000,
+        });
+      } catch {
+        try {
+          recorder = new MediaRecorder(stream, { mimeType });
+        } catch {
+          recorder = new MediaRecorder(stream);
+        }
+      }
+    } else {
+      recorder = new MediaRecorder(stream);
+    }
+
+    const activeMimeType = mimeType || recorder.mimeType || "video/webm";
+    recordedMimeTypeRef.current = activeMimeType;
+    setRecordedMimeType(activeMimeType);
 
     recorder.ondataavailable = (ev: BlobEvent) => {
       if (ev.data && ev.data.size > 0) {
@@ -1189,8 +1214,17 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         0.5,
         (performance.now() - recordStartMsRef.current) / 1000
       );
+      const finalMimeType =
+        mimeType ||
+        recorder.mimeType ||
+        chunksRef.current[0]?.type ||
+        recordedMimeTypeRef.current ||
+        "video/webm";
+      recordedMimeTypeRef.current = finalMimeType;
+      setRecordedMimeType(finalMimeType);
+
       const blob = new Blob(chunksRef.current, {
-        type: mimeType || "video/webm",
+        type: finalMimeType,
       });
       const url = URL.createObjectURL(blob);
 
@@ -1244,6 +1278,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     setAiVerification(null);
     setRecordedBlob(null);
     setRecordedUrl(null);
+    recordedMimeTypeRef.current = "video/webm";
+    setRecordedMimeType("video/webm");
     setRecordedDurationSec(0);
     setRecordedMotionScore(0);
     setRecordedRedactedCount(0);
@@ -1431,6 +1467,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         encryptionKeyFingerprint: encryptionResult.encryptionKeyFingerprint,
         wrappedKeyBase64: encryptionResult.rawKeyBase64,
         encryptedClipUrl,
+        clipMimeType: recordedMimeTypeRef.current || recordedMimeType,
         privacyChecklist,
         qa,
         aiVerification: aiVerification ?? undefined,
@@ -1456,9 +1493,18 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     activePayoutMultiplier
   );
   const tierBadge = getHardwareTierBadge(hardwareCapabilities);
+  const clipContainerLabel = recordedMimeType.toLowerCase().includes("mp4")
+    ? "MP4"
+    : "WebM";
+  const privacySummaryItems = [
+    faceRedactionEnabled ? "Face Blur" : "Blur OFF",
+    audioStripped ? "Muted" : "Audio ON",
+    "EXIF",
+    ...(nymMixnetRouted ? ["Nym"] : []),
+  ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Hidden video element for Live Camera source */}
       <video
         ref={videoRef}
@@ -1469,20 +1515,20 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       />
 
       {/* Top Mode Bar & Live Privacy Status */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
           <button
             type="button"
             disabled={isRecording}
             onClick={() => setInputMode("camera")}
-            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition ${
+            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:text-sm ${
               inputMode === "camera"
                 ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
                 : "bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
             } disabled:cursor-not-allowed disabled:opacity-50`}
           >
-            <Camera className="h-4 w-4" />
-            Live Camera
+            <Camera className="h-4 w-4 shrink-0" />
+            <span className="truncate">Live Camera</span>
           </button>
           <button
             type="button"
@@ -1491,35 +1537,35 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
               setCameraNotice(null);
               setInputMode("demo");
             }}
-            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition ${
+            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:text-sm ${
               inputMode === "demo"
                 ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/50"
                 : "bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
             } disabled:cursor-not-allowed disabled:opacity-50`}
           >
-            <MonitorPlay className="h-4 w-4" />
-            Demo POV Simulator
+            <MonitorPlay className="h-4 w-4 shrink-0" />
+            <span className="truncate">Demo Simulator</span>
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-medium text-emerald-300">
-            <ShieldCheck className="h-3.5 w-3.5" />
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-300 sm:px-3">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
             Zero-Raw-Upload Pipeline
           </span>
           {verifierInfo && (
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium sm:px-3 ${
                 getAiProviderBadge(verifierInfo.provider).classes
               }`}
             >
-              <Brain className="h-3.5 w-3.5" />
+              <Brain className="h-3.5 w-3.5 shrink-0" />
               {getAiProviderBadge(verifierInfo.provider).label}
             </span>
           )}
           {inputMode === "camera" && cameraReady && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-emerald-300">
-              <Camera className="h-3.5 w-3.5" />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300 sm:px-3">
+              <Camera className="h-3.5 w-3.5 shrink-0" />
               Live Camera Ready
             </span>
           )}
@@ -1529,14 +1575,14 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       {cameraNotice && (
         <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-sm text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-          <p>{cameraNotice}</p>
+          <p className="min-w-0">{cameraNotice}</p>
         </div>
       )}
 
       {/* Main Studio Grid: Canvas Viewport + Privacy Controls */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12">
         {/* Left: Canvas Viewport & Recording Bar */}
-        <div className="space-y-4 lg:col-span-8">
+        <div className="min-w-0 space-y-3 sm:space-y-4 lg:col-span-8">
           <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl">
             <canvas
               ref={canvasRef}
@@ -1546,30 +1592,30 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             />
 
             {/* Top-left Live REC / Mode Pill */}
-            <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2">
+            <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 sm:left-3 sm:top-3 sm:gap-2">
               {isRecording ? (
-                <span className="inline-flex items-center gap-2 rounded-full bg-red-600/90 px-3 py-1 font-mono text-xs font-semibold text-white shadow">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-white shadow sm:gap-2 sm:px-3 sm:py-1 sm:text-xs">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white sm:h-2 sm:w-2" />
                   REC {formatTimer(elapsedSec)}
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-950/80 px-3 py-1 font-mono text-xs text-zinc-300 backdrop-blur">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700/80 bg-zinc-950/80 px-2 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur sm:gap-1.5 sm:px-3 sm:py-1 sm:text-xs">
+                  <Sparkles className="h-3 w-3 text-amber-400 sm:h-3.5 sm:w-3.5" />
                   {inputMode === "demo" ? "DEMO POV FEED" : "LIVE POV FEED"}
                 </span>
               )}
             </div>
 
             {/* Top-right Live Redacted Regions Counter */}
-            <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-2">
+            <div className="pointer-events-none absolute right-2 top-2 flex items-center gap-1.5 sm:right-3 sm:top-3 sm:gap-2">
               <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-xs font-semibold backdrop-blur ${
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold backdrop-blur sm:gap-1.5 sm:px-3 sm:py-1 sm:text-xs ${
                   faceRedactionEnabled
                     ? "border border-emerald-500/40 bg-emerald-950/80 text-emerald-300"
                     : "border border-red-500/40 bg-red-950/80 text-red-300"
                 }`}
               >
-                <EyeOff className="h-3.5 w-3.5" />
+                <EyeOff className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                 {faceRedactionEnabled
                   ? `${redactedRegionsCount} PII Masked`
                   : "Redaction OFF"}
@@ -1577,14 +1623,103 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             </div>
           </div>
 
+          {/* Live Telemetry Bar (Compact on mobile directly below viewport) */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+            <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5 sm:p-3">
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500 sm:text-[11px]">
+                Timer
+              </div>
+              <div className="mt-0.5 font-mono text-base font-semibold text-zinc-100 sm:mt-1 sm:text-lg">
+                {formatTimer(isRecording ? elapsedSec : recordedDurationSec)}
+              </div>
+            </div>
+
+            <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5 sm:p-3">
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500 sm:text-[11px]">
+                <span className="truncate">Hand Motion</span>
+                <Activity className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              </div>
+              <div className="mt-0.5 flex items-center gap-2 sm:mt-1">
+                <span className="font-mono text-base font-semibold text-zinc-100 sm:text-lg">
+                  {motionScore}
+                </span>
+                <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-150"
+                    style={{ width: `${Math.min(100, motionScore)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5 sm:p-3">
+              <div className="truncate text-[10px] uppercase tracking-wider text-zinc-500 sm:text-[11px]">
+                Redacted Zones
+              </div>
+              <div className="mt-0.5 font-mono text-base font-semibold text-emerald-400 sm:mt-1 sm:text-lg">
+                {redactedRegionsCount}
+              </div>
+            </div>
+
+            <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5 sm:p-3">
+              <div className="flex items-center justify-between gap-1 text-[10px] uppercase tracking-wider text-zinc-500 sm:text-[11px]">
+                <span className="truncate">Est. Payout</span>
+                <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                  {activePayoutMultiplier.toFixed(2).replace(/\.00$/, ".0")}×
+                </span>
+              </div>
+              <div className="mt-0.5 font-mono text-base font-semibold text-amber-400 sm:mt-1 sm:text-lg">
+                ${livePayoutUsd.toFixed(2)}
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Record / Stop Action (Bold, thumb-friendly 1-tap bar on mobile) */}
+          <div className="flex flex-col-reverse gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+            <div className="min-w-0 text-xs text-zinc-400">
+              {isRecording ? (
+                <span className="text-zinc-200">
+                  Encoding redacted 24fps {clipContainerLabel} locally (0 audio
+                  tracks). Record at least {MIN_DEMO_DURATION_SEC}s for demo QA.
+                </span>
+              ) : (
+                <span>
+                  Tap <strong className="text-zinc-200">Start Recording</strong>{" "}
+                  to capture a 5-second redacted POV clip. Minimum demo payout:
+                  $0.05.
+                </span>
+              )}
+            </div>
+
+            {!isRecording ? (
+              <button
+                type="button"
+                onClick={startRecording}
+                className="inline-flex min-h-[48px] w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 sm:w-auto sm:py-2.5"
+              >
+                <Video className="h-4 w-4 shrink-0" />
+                {recordedBlob ? "Record New Clip" : "Start Recording"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={stopRecording}
+                className="inline-flex min-h-[48px] w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-red-500 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-red-500/20 transition hover:bg-red-400 sm:w-auto sm:py-2.5"
+              >
+                <Square className="h-4 w-4 shrink-0 fill-current" />
+                Stop Recording ({formatTimer(elapsedSec)})
+              </button>
+            )}
+          </div>
+
           {/* Hardware Readiness & Cross-Browser Face Engine Bar */}
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5">
+          <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3.5 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold ${tierBadge.classes}`}
                 >
-                  <Cpu className="h-3.5 w-3.5" />
+                  <Cpu className="h-3.5 w-3.5 shrink-0" />
                   {tierBadge.shortLabel}
                 </span>
 
@@ -1613,16 +1748,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       : "border-zinc-700/80 bg-zinc-950 text-zinc-400"
                   }`}
                 >
-                  <Compass className="h-3.5 w-3.5" />
+                  <Compass className="h-3.5 w-3.5 shrink-0" />
                   {hardwareCapabilities.imuLiveSamples > 0
                     ? "IMU Active"
                     : "No Gyro"}
                 </span>
               </div>
 
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-950/40 px-2.5 py-1 font-mono text-[11px] text-emerald-300">
+              <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-950/40 px-2.5 py-1 font-mono text-[11px] text-emerald-300">
                 <ScanFace className="h-3.5 w-3.5 shrink-0" />
-                {detectorEngineLabel}
+                <span className="truncate">{detectorEngineLabel}</span>
               </span>
             </div>
 
@@ -1630,106 +1765,55 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
               {hardwareCapabilities.summary}
             </p>
           </div>
-
-          {/* Live Telemetry & Record Controls */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-              <div className="text-[11px] uppercase tracking-wider text-zinc-500">
-                Timer
-              </div>
-              <div className="mt-1 font-mono text-lg font-semibold text-zinc-100">
-                {formatTimer(isRecording ? elapsedSec : recordedDurationSec)}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-              <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-zinc-500">
-                <span>Hand Motion</span>
-                <Activity className="h-3.5 w-3.5 text-emerald-400" />
-              </div>
-              <div className="mt-1 flex items-center gap-2">
-                <span className="font-mono text-lg font-semibold text-zinc-100">
-                  {motionScore}
-                </span>
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800">
-                  <div
-                    className="h-full rounded-full bg-emerald-500 transition-all duration-150"
-                    style={{ width: `${Math.min(100, motionScore)}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-              <div className="text-[11px] uppercase tracking-wider text-zinc-500">
-                Redacted Zones
-              </div>
-              <div className="mt-1 font-mono text-lg font-semibold text-emerald-400">
-                {redactedRegionsCount}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-3">
-              <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-zinc-500">
-                <span>Est. Payout</span>
-                <span className="font-mono text-[10px] text-zinc-400">
-                  {activePayoutMultiplier.toFixed(2).replace(/\.00$/, ".0")}×
-                </span>
-              </div>
-              <div className="mt-1 font-mono text-lg font-semibold text-amber-400">
-                ${livePayoutUsd.toFixed(2)}
-              </div>
-            </div>
-          </div>
-
-          {/* Primary Record / Stop Action */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4">
-            <div className="text-xs text-zinc-400">
-              {isRecording ? (
-                <span className="text-zinc-200">
-                  Encoding redacted 24fps WebM locally (0 audio tracks). Record
-                  at least {MIN_DEMO_DURATION_SEC}s for demo QA.
-                </span>
-              ) : (
-                <span>
-                  Click <strong className="text-zinc-200">Start Recording</strong>{" "}
-                  to capture a 5-second redacted POV clip. Minimum demo payout:
-                  $0.05.
-                </span>
-              )}
-            </div>
-
-            {!isRecording ? (
-              <button
-                type="button"
-                onClick={startRecording}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
-              >
-                <Video className="h-4 w-4" />
-                {recordedBlob ? "Record New Clip" : "Start Recording"}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={stopRecording}
-                className="inline-flex items-center gap-2 rounded-xl bg-red-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-red-500/20 transition hover:bg-red-400"
-              >
-                <Square className="h-4 w-4 fill-current" />
-                Stop Recording ({formatTimer(elapsedSec)})
-              </button>
-            )}
-          </div>
         </div>
 
-        {/* Right: Real-Time Privacy Pipeline Controls */}
-        <div className="space-y-4 lg:col-span-4">
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5">
-            <div className="mb-4 flex items-center justify-between">
+        {/* Right: Real-Time Privacy Pipeline Controls (Collapsed to 1-row summary on mobile) */}
+        <div className="min-w-0 space-y-3 lg:col-span-4 lg:space-y-4">
+          {/* Mobile 1-Row Privacy Summary Bar */}
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5 lg:hidden">
+            <div className="flex min-w-0 items-center gap-2">
+              <ShieldCheck
+                className={`h-4 w-4 shrink-0 ${
+                  faceRedactionEnabled && audioStripped
+                    ? "text-emerald-400"
+                    : "text-amber-400"
+                }`}
+              />
+              <p className="truncate text-xs text-zinc-300">
+                <span className="font-semibold text-emerald-300">
+                  {faceRedactionEnabled && audioStripped
+                    ? "Privacy Shield Active:"
+                    : "Privacy Shield:"}
+                </span>{" "}
+                {privacySummaryItems.join(" · ")}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobilePrivacyOpen((prev) => !prev)}
+              aria-expanded={mobilePrivacyOpen}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/40 hover:text-emerald-300"
+            >
+              <span>Options</span>
+              {mobilePrivacyOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+
+          <div
+            className={`${
+              mobilePrivacyOpen ? "block" : "hidden"
+            } rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 sm:p-5 lg:block`}
+          >
+            <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-                <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
                 Local Privacy Pipeline
               </h2>
-              <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
+              <span className="shrink-0 rounded-md bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
                 PRE-ENCODE
               </span>
             </div>
@@ -1737,14 +1821,14 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             <div className="space-y-3">
               {/* Toggle 1: Face / Upper-Frame Privacy Shield */}
               <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
-                    <EyeOff className="h-4 w-4 text-emerald-400" />
-                    Face & Reflection Shield
+                    <EyeOff className="h-4 w-4 shrink-0 text-emerald-400" />
+                    <span>Face &amp; Reflection Shield</span>
                   </div>
                   <p className="text-xs text-zinc-400">
-                    Real-time mosaic blur on detected faces, mirrors & upper
-                    horizon before WebM encoding.
+                    Real-time mosaic blur on detected faces, mirrors &amp; upper
+                    horizon before local video encoding.
                   </p>
                 </div>
                 <button
@@ -1767,13 +1851,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
               {/* Toggle 2: Audio Stripper */}
               <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
-                    <MicOff className="h-4 w-4 text-emerald-400" />
-                    Zero-Audio Track Stripper
+                    <MicOff className="h-4 w-4 shrink-0 text-emerald-400" />
+                    <span>Zero-Audio Track Stripper</span>
                   </div>
                   <p className="text-xs text-zinc-400">
-                    Records <code className="text-zinc-300">canvas.captureStream(24)</code>{" "}
+                    Records{" "}
+                    <code className="break-all text-zinc-300">
+                      canvas.captureStream(24)
+                    </code>{" "}
                     with 0 audio tracks so household voices are never captured.
                   </p>
                 </div>
@@ -1797,28 +1884,28 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
               {/* Always-ON: EXIF / GPS Stripper */}
               <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
-                    <MapPinOff className="h-4 w-4 text-emerald-400" />
-                    EXIF & GPS Scrubbing
+                    <MapPinOff className="h-4 w-4 shrink-0 text-emerald-400" />
+                    <span>EXIF &amp; GPS Scrubbing</span>
                   </div>
                   <p className="text-xs text-zinc-400">
-                    Hardware serials, GPS coordinates & timestamps are stripped
-                    automatically via canvas re-encoding.
+                    Hardware serials, GPS coordinates &amp; timestamps are
+                    stripped automatically via canvas re-encoding.
                   </p>
                 </div>
-                <span className="mt-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                <span className="mt-0.5 shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
                   AUTO
                 </span>
               </div>
 
               {/* Toggle 3: Nym Mixnet Metadata Shield */}
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
+              <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-1.5 text-sm font-medium text-zinc-100">
-                      <Network className="h-4 w-4 text-amber-400" />
-                      Nym Mixnet Metadata Shield
+                      <Network className="h-4 w-4 shrink-0 text-amber-400" />
+                      <span>Nym Mixnet Metadata Shield</span>
                     </div>
                     <p className="text-xs text-zinc-400">
                       Masks contributor IP &amp; upload timing via 3-hop Sphinx
@@ -1844,7 +1931,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                 </div>
 
                 {nymMixnetRouted && (
-                  <div className="mt-3 border-t border-zinc-800/80 pt-3">
+                  <div className="mt-3 min-w-0 border-t border-zinc-800/80 pt-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {nymState === "connected" && (
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[10px] font-semibold text-emerald-300">
@@ -1868,7 +1955,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                         <button
                           type="button"
                           onClick={handleConnectNym}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 transition hover:bg-amber-500/25"
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 transition hover:bg-amber-500/25"
                         >
                           <Network className="h-3 w-3" />
                           Connect Nym Mixnet
@@ -1888,7 +1975,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
                     {nymAddress && (
                       <div
-                        className="mt-2 truncate font-mono text-[11px] text-zinc-400"
+                        className="mt-2 min-w-0 truncate font-mono text-[11px] text-zinc-400"
                         title={nymAddress}
                       >
                         <span className="text-zinc-500">Nym Addr: </span>
@@ -1914,8 +2001,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             </div>
 
             {nymMixnetRouted && (
-              <div className="mt-4 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 font-mono text-[11px] text-amber-200/90">
-                <div className="flex items-center justify-between text-amber-400">
+              <div className="mt-4 min-w-0 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 font-mono text-[11px] text-amber-200/90">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-amber-400">
                   <span>NYM MIXNET TELEMETRY</span>
                   <span>
                     {nymState === "connected"
@@ -1938,31 +2025,32 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
       {/* Post-Capture Review, AES-256-GCM Encryption & Submission Flow */}
       {recordedBlob && recordedUrl && (
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5 sm:p-6">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <div>
+        <div className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 sm:p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-5">
+            <div className="min-w-0">
               <h3 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
-                <Lock className="h-4 w-4 text-emerald-400" />
-                Redacted Clip Verification & Client-Side Encryption
+                <Lock className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Redacted Clip Verification &amp; Client-Side Encryption</span>
               </h3>
               <p className="mt-0.5 text-xs text-zinc-400">
-                Play back your locally encoded WebM clip to confirm zero faces
-                and zero audio before encrypting with AES-256-GCM.
+                Play back your locally encoded {clipContainerLabel} clip to
+                confirm zero faces and zero audio before encrypting with
+                AES-256-GCM.
               </p>
             </div>
             <button
               type="button"
               onClick={resetStudio}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Discard & Retake
+              Discard &amp; Retake
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-12">
             {/* Redacted Playback Video */}
-            <div className="space-y-3 lg:col-span-6">
+            <div className="min-w-0 space-y-3 lg:col-span-6">
               <div className="overflow-hidden rounded-xl border border-zinc-800 bg-black">
                 <video
                   src={recordedUrl}
@@ -1972,21 +2060,23 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                 />
               </div>
               <div className="grid grid-cols-3 gap-2 text-center font-mono text-xs">
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950 p-2">
                   <div className="text-[10px] text-zinc-500">DURATION</div>
-                  <div className="mt-0.5 text-zinc-200">
+                  <div className="mt-0.5 truncate text-zinc-200">
                     {recordedDurationSec.toFixed(1)}s
                   </div>
                 </div>
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
-                  <div className="text-[10px] text-zinc-500">RAW WEBM</div>
-                  <div className="mt-0.5 text-zinc-200">
+                <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                  <div className="text-[10px] text-zinc-500">
+                    RAW {clipContainerLabel.toUpperCase()}
+                  </div>
+                  <div className="mt-0.5 truncate text-zinc-200">
                     {formatBytes(recordedBlob.size)}
                   </div>
                 </div>
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+                <div className="min-w-0 rounded-lg border border-zinc-800 bg-zinc-950 p-2">
                   <div className="text-[10px] text-zinc-500">PAYOUT EST.</div>
-                  <div className="mt-0.5 text-amber-400">
+                  <div className="mt-0.5 truncate text-amber-400">
                     $
                     {calculatePayoutUsd(
                       recordedDurationSec,
@@ -1999,10 +2089,10 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             </div>
 
             {/* QA Checks + Encryption Proof + Submit */}
-            <div className="space-y-4 lg:col-span-6">
+            <div className="min-w-0 space-y-4 lg:col-span-6">
               {/* Automated QA Checks */}
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-4">
-                <div className="mb-3 flex items-center justify-between">
+              <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5 sm:p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                     Automated Local QA Checks
                   </span>
@@ -2018,55 +2108,63 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                 </div>
 
                 <ul className="space-y-2 text-xs">
-                  <li className="flex items-center justify-between text-zinc-300">
-                    <span className="flex items-center gap-2">
+                  <li className="flex items-center justify-between gap-2 text-zinc-300">
+                    <span className="flex min-w-0 items-center gap-2">
                       {qaChecks.durationOk ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                       ) : (
-                        <XCircle className="h-4 w-4 text-red-400" />
+                        <XCircle className="h-4 w-4 shrink-0 text-red-400" />
                       )}
-                      Duration ≥ {MIN_DEMO_DURATION_SEC}s (demo threshold)
+                      <span className="truncate">
+                        Duration ≥ {MIN_DEMO_DURATION_SEC}s (demo threshold)
+                      </span>
                     </span>
-                    <span className="font-mono text-zinc-400">
+                    <span className="shrink-0 font-mono text-zinc-400">
                       {recordedDurationSec.toFixed(1)}s
                     </span>
                   </li>
-                  <li className="flex items-center justify-between text-zinc-300">
-                    <span className="flex items-center gap-2">
+                  <li className="flex items-center justify-between gap-2 text-zinc-300">
+                    <span className="flex min-w-0 items-center gap-2">
                       {qaChecks.redactionOk ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                       ) : (
-                        <XCircle className="h-4 w-4 text-red-400" />
+                        <XCircle className="h-4 w-4 shrink-0 text-red-400" />
                       )}
-                      Face & Reflection Redaction Active
+                      <span className="truncate">
+                        Face &amp; Reflection Redaction Active
+                      </span>
                     </span>
-                    <span className="font-mono text-zinc-400">
+                    <span className="shrink-0 font-mono text-zinc-400">
                       {recordedRedactedCount} zone(s)
                     </span>
                   </li>
-                  <li className="flex items-center justify-between text-zinc-300">
-                    <span className="flex items-center gap-2">
+                  <li className="flex items-center justify-between gap-2 text-zinc-300">
+                    <span className="flex min-w-0 items-center gap-2">
                       {qaChecks.audioOk ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                       ) : (
-                        <XCircle className="h-4 w-4 text-red-400" />
+                        <XCircle className="h-4 w-4 shrink-0 text-red-400" />
                       )}
-                      Audio Tracks Stripped (0 tracks)
+                      <span className="truncate">
+                        Audio Tracks Stripped (0 tracks)
+                      </span>
                     </span>
-                    <span className="font-mono text-zinc-400">
+                    <span className="shrink-0 font-mono text-zinc-400">
                       {audioStripped ? "0ch" : "Warn"}
                     </span>
                   </li>
-                  <li className="flex items-center justify-between text-zinc-300">
-                    <span className="flex items-center gap-2">
+                  <li className="flex items-center justify-between gap-2 text-zinc-300">
+                    <span className="flex min-w-0 items-center gap-2">
                       {qaChecks.motionOk ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                       ) : (
-                        <XCircle className="h-4 w-4 text-red-400" />
+                        <XCircle className="h-4 w-4 shrink-0 text-red-400" />
                       )}
-                      Hand / Scene Motion &gt; 0
+                      <span className="truncate">
+                        Hand / Scene Motion &gt; 0
+                      </span>
                     </span>
-                    <span className="font-mono text-zinc-400">
+                    <span className="shrink-0 font-mono text-zinc-400">
                       Score {recordedMotionScore}/100
                     </span>
                   </li>
@@ -2080,17 +2178,20 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                     type="button"
                     disabled={isEncrypting}
                     onClick={handleEncryptAndVerify}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto sm:min-w-full"
                   >
                     {isEncrypting ? (
                       <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        Encrypting (AES-256-GCM) &amp; verifying chore with AI...
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                        <span>
+                          Encrypting (AES-256-GCM) &amp; verifying chore with
+                          AI...
+                        </span>
                       </>
                     ) : (
                       <>
-                        <FileKey className="h-4 w-4" />
-                        Encrypt &amp; Verify Clip (AES-256-GCM)
+                        <FileKey className="h-4 w-4 shrink-0" />
+                        <span>Encrypt &amp; Verify Clip (AES-256-GCM)</span>
                       </>
                     )}
                   </button>
@@ -2104,7 +2205,9 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                   {encryptionError && (
                     <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
                       <ShieldAlert className="h-4 w-4 shrink-0" />
-                      {encryptionError}
+                      <span className="min-w-0 break-words">
+                        {encryptionError}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -2112,11 +2215,11 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
               {/* Step 2: AI Chore Verification Card + Encryption Proof + Submit */}
               {encryptionResult && !submittedRecord && (
-                <div className="space-y-4">
+                <div className="min-w-0 space-y-4">
                   {/* AI Chore Verification Card */}
                   {aiVerification && (
                     <div
-                      className={`rounded-xl border p-4 ${
+                      className={`min-w-0 rounded-xl border p-3.5 sm:p-4 ${
                         aiVerification.verified
                           ? "border-emerald-500/35 bg-emerald-950/25"
                           : "border-red-500/40 bg-red-950/25"
@@ -2125,7 +2228,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <Brain
-                            className={`h-4 w-4 ${
+                            className={`h-4 w-4 shrink-0 ${
                               aiVerification.verified
                                 ? "text-emerald-400"
                                 : "text-red-400"
@@ -2168,18 +2271,18 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
                       {/* Redacted Frame Thumbnails Sent to AI */}
                       {sampledFrames.length > 0 && (
-                        <div className="mt-3">
-                          <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                        <div className="mt-3 min-w-0">
+                          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-zinc-400">
                             <span>
                               REDACTED FRAMES SENT TO VERIFIER (ZERO RAW FACES)
                             </span>
                             <span>{sampledFrames.length} frames</span>
                           </div>
-                          <div className="grid grid-cols-4 gap-1.5">
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-1.5">
                             {sampledFrames.map((frameSrc, idx) => (
                               <div
                                 key={idx}
-                                className="overflow-hidden rounded-md border border-zinc-800 bg-zinc-950"
+                                className="min-w-0 overflow-hidden rounded-md border border-zinc-800 bg-zinc-950"
                               >
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img
@@ -2194,16 +2297,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       )}
 
                       {/* Verification Details */}
-                      <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
-                        <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
+                      <div className="mt-3 grid grid-cols-1 gap-2 font-mono text-[11px] sm:grid-cols-2">
+                        <div className="min-w-0 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
                           <div className="text-[10px] text-zinc-500">
                             DETECTED ACTION
                           </div>
-                          <div className="mt-0.5 text-zinc-200">
+                          <div className="mt-0.5 break-words text-zinc-200">
                             {aiVerification.detectedAction}
                           </div>
                         </div>
-                        <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
+                        <div className="min-w-0 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2">
                           <div className="text-[10px] text-zinc-500">
                             CONFIDENCE / PII CHECK
                           </div>
@@ -2239,7 +2342,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       {!aiVerification.verified && (
                         <div className="mt-3 flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-200">
                           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                          <span>
+                          <span className="min-w-0">
                             Submission locked: please discard and re-record
                             clearly performing{" "}
                             <strong className="text-red-100">
@@ -2252,8 +2355,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                     </div>
                   )}
 
-                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 font-mono text-xs">
-                    <div className="mb-2 flex items-center justify-between text-emerald-400">
+                  <div className="min-w-0 overflow-hidden rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 font-mono text-xs sm:p-4">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-emerald-400">
                       <span className="font-semibold">
                         AES-256-GCM CIPHERTEXT READY
                       </span>
@@ -2261,16 +2364,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                         {formatBytes(encryptionResult.encryptedBlob.size)}
                       </span>
                     </div>
-                    <div className="space-y-1.5 text-[11px] text-zinc-300">
-                      <div className="truncate">
+                    <div className="min-w-0 space-y-1.5 text-[11px] text-zinc-300">
+                      <div className="min-w-0 truncate">
                         <span className="text-zinc-500">SHA-256: </span>
                         {encryptionResult.contentCommitmentSha256}
                       </div>
-                      <div className="truncate">
+                      <div className="min-w-0 truncate">
                         <span className="text-zinc-500">IV (96-bit): </span>
                         {encryptionResult.encryptionIvHex}
                       </div>
-                      <div className="truncate">
+                      <div className="min-w-0 truncate">
                         <span className="text-zinc-500">Key FP: </span>
                         {encryptionResult.encryptionKeyFingerprint}
                       </div>
@@ -2284,28 +2387,30 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                       (aiVerification !== null && !aiVerification.verified)
                     }
                     onClick={handleSubmitToPayroll}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none sm:w-auto sm:min-w-full"
                   >
                     {isSubmitting ? (
                       <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        {submitStepLabel}
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                        <span>{submitStepLabel}</span>
                       </>
                     ) : aiVerification !== null && !aiVerification.verified ? (
                       <>
-                        <XCircle className="h-4 w-4" />
-                        Re-record Requested Chore to Submit
+                        <XCircle className="h-4 w-4 shrink-0" />
+                        <span>Re-record Requested Chore to Submit</span>
                       </>
                     ) : (
                       <>
-                        <ShieldCheck className="h-4 w-4" />
-                        Submit to Shielded Payroll ($
-                        {calculatePayoutUsd(
-                          recordedDurationSec,
-                          task.ratePerMinUsd,
-                          recordedPayoutMultiplier
-                        ).toFixed(2)}
-                        )
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        <span>
+                          Submit to Shielded Payroll ($
+                          {calculatePayoutUsd(
+                            recordedDurationSec,
+                            task.ratePerMinUsd,
+                            recordedPayoutMultiplier
+                          ).toFixed(2)}
+                          )
+                        </span>
                       </>
                     )}
                   </button>
@@ -2314,16 +2419,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
               {/* Step 3: Submission Success Banner */}
               {submittedRecord && (
-                <div className="space-y-4 rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-4">
-                  <div className="flex items-start gap-3">
+                <div className="min-w-0 space-y-4 rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-4">
+                  <div className="flex min-w-0 items-start gap-3">
                     <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
-                    <div className="space-y-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <h4 className="text-sm font-semibold text-emerald-200">
                         Encrypted Commitment Queued for Shielded Payroll
                       </h4>
                       <p className="text-xs text-zinc-300">
                         Submission{" "}
-                        <code className="text-emerald-300">
+                        <code className="break-all text-emerald-300">
                           {submittedRecord.id}
                         </code>{" "}
                         recorded for{" "}
@@ -2333,16 +2438,16 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                         </span>
                         .
                       </p>
-                      <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 font-mono text-[11px]">
                         {submittedRecord.encryptedClipUrl && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300">
-                            <Upload className="h-3 w-3" />
+                            <Upload className="h-3 w-3 shrink-0" />
                             Encrypted .enc Uploaded
                           </span>
                         )}
                         {submittedRecord.aiVerification && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 font-semibold text-cyan-300">
-                            <Brain className="h-3 w-3" />
+                            <Brain className="h-3 w-3 shrink-0" />
                             AI Verified {submittedRecord.aiVerification.confidence}%
                           </span>
                         )}
@@ -2355,12 +2460,12 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                                   : "border border-amber-500/40 bg-amber-500/15 text-amber-300"
                               }`}
                             >
-                              <Network className="h-3 w-3" />
+                              <Network className="h-3 w-3 shrink-0" />
                               {submittedRecord.nymRouting.isLiveMixnet
                                 ? "Live Nym Mixnet"
                                 : "Fallback"}
                             </span>
-                            <span className="text-zinc-400">
+                            <span className="min-w-0 max-w-full truncate text-zinc-400">
                               {submittedRecord.nymRouting.latencyMs}ms ·{" "}
                               {truncateNymAddress(
                                 submittedRecord.nymRouting.mixnetAddress
@@ -2372,20 +2477,20 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
                     <Link
                       href="/payouts"
-                      className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-amber-400"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-amber-400 sm:w-auto"
                     >
                       Claim Private Payout
-                      <ArrowRight className="h-4 w-4" />
+                      <ArrowRight className="h-4 w-4 shrink-0" />
                     </Link>
                     <button
                       type="button"
                       onClick={resetStudio}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 sm:w-auto"
                     >
-                      <RotateCcw className="h-4 w-4" />
+                      <RotateCcw className="h-4 w-4 shrink-0" />
                       Record Another Clip
                     </button>
                   </div>

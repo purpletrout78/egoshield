@@ -54,7 +54,8 @@ export function Navbar() {
   }, [pathname]);
 
   return (
-    <header className="sticky top-0 z-50 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md">
+    <>
+      <header className="sticky top-0 z-50 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
         {/* Brand Logo */}
         <Link href="/" className="group flex items-center gap-2.5">
@@ -194,7 +195,7 @@ export function Navbar() {
           <button
             type="button"
             onClick={() => setMobileOpen((prev) => !prev)}
-            className="inline-flex items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/70 p-2 text-zinc-400 hover:text-zinc-100 md:hidden"
+            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/70 p-2 text-zinc-400 hover:text-zinc-100 md:hidden"
             aria-label="Toggle navigation menu"
           >
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
@@ -296,5 +297,62 @@ export function Navbar() {
         </div>
       )}
     </header>
+
+      {/* Mobile-only fixed bottom tab bar inside Contributor App */}
+      {isContributorApp && (
+        <nav
+          aria-label="Contributor navigation"
+          className="fixed inset-x-0 bottom-0 z-50 border-t border-zinc-800 bg-zinc-950/95 backdrop-blur-md pb-safe md:hidden"
+        >
+          <div className="mx-auto grid max-w-md grid-cols-3 px-2 pt-1.5">
+            <Link
+              href="/tasks"
+              onClick={() => setMobileOpen(false)}
+              className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-medium transition ${
+                pathname.startsWith("/tasks")
+                  ? "bg-emerald-500/10 text-emerald-400"
+                  : "text-zinc-400 active:bg-zinc-900"
+              }`}
+            >
+              <ListChecks className="h-5 w-5" />
+              <span>Tasks</span>
+            </Link>
+
+            <Link
+              href="/record/task_laundry_01"
+              onClick={() => setMobileOpen(false)}
+              className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-medium transition ${
+                pathname.startsWith("/record")
+                  ? "bg-emerald-500/10 text-emerald-400"
+                  : "text-zinc-400 active:bg-zinc-900"
+              }`}
+            >
+              <Camera className="h-5 w-5" />
+              <span>Record</span>
+            </Link>
+
+            <Link
+              href="/payouts"
+              onClick={() => setMobileOpen(false)}
+              className={`relative flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-medium transition ${
+                pathname.startsWith("/payouts")
+                  ? "bg-emerald-500/10 text-emerald-400"
+                  : "text-zinc-400 active:bg-zinc-900"
+              }`}
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <Wallet className="h-5 w-5" />
+                {pendingCount > 0 && (
+                  <span className="absolute -right-3 -top-1.5 inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500/20 px-1 py-0.5 font-mono text-[10px] font-semibold leading-none text-amber-300 ring-1 ring-amber-500/40">
+                    {pendingCount}
+                  </span>
+                )}
+              </span>
+              <span>Payouts</span>
+            </Link>
+          </div>
+        </nav>
+      )}
+    </>
   );
 }

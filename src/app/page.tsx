@@ -89,21 +89,21 @@ export default function HomePage() {
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[520px] bg-radial-glow" />
 
       {/* Hero Section */}
-      <section className="relative mx-auto max-w-7xl px-4 pb-12 pt-14 sm:px-6 sm:pt-20 lg:px-8">
+      <section className="relative mx-auto max-w-7xl px-4 pt-10 pb-10 sm:px-6 sm:pt-20 sm:pb-12 lg:px-8">
         <div className="mx-auto max-w-4xl text-center">
-          <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 font-mono text-xs text-emerald-300">
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>BNB Chain · Powered by AnomaPay &amp; Nym Mixnet</span>
+          <div className="mb-5 inline-flex max-w-full items-center justify-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 font-mono text-[11px] text-emerald-300 sm:mb-6 sm:text-xs">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            <span>BNB Chain · AnomaPay &amp; Nym Mixnet</span>
           </div>
 
-          <h1 className="text-4xl font-bold tracking-tight text-zinc-50 sm:text-5xl lg:text-6xl">
+          <h1 className="text-3xl font-bold leading-tight tracking-tight text-zinc-50 sm:text-5xl lg:text-6xl">
             Record POV Chores for Robotics AI.{" "}
             <span className="bg-gradient-to-r from-emerald-400 via-emerald-300 to-amber-300 bg-clip-text text-transparent">
               Keep Your Home &amp; Income Private.
             </span>
           </h1>
 
-          <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-zinc-400 sm:text-lg">
+          <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-zinc-400 sm:mt-6 sm:text-lg">
             EgoShield connects everyday POV contributors and embodied AI labs
             through two dedicated portals—keeping contributor homes and wallets
             private while keeping robotics R&amp;D roadmaps confidential.
@@ -111,16 +111,16 @@ export default function HomePage() {
         </div>
 
         {/* Dedicated Separated Portals: Users (Contributors) vs. Robotics Labs */}
-        <div id="portals" className="mt-12 grid gap-6 lg:grid-cols-2">
+        <div id="portals" className="mt-9 grid gap-5 sm:mt-12 sm:gap-6 lg:grid-cols-2">
           {/* Contributor (Users) Section */}
           <div
             id="contributors"
-            className="scroll-mt-24 flex flex-col justify-between rounded-2xl border border-emerald-500/30 bg-zinc-900/80 p-7 shadow-xl shadow-emerald-950/20 backdrop-blur-sm transition hover:border-emerald-400/50"
+            className="scroll-mt-24 flex min-w-0 flex-col justify-between rounded-2xl border border-emerald-500/30 bg-zinc-900/80 p-5 shadow-xl shadow-emerald-950/20 backdrop-blur-sm transition hover:border-emerald-400/50 sm:p-7"
           >
-            <div>
-              <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                  <UserCheck className="h-3.5 w-3.5" />
+                  <UserCheck className="h-3.5 w-3.5 shrink-0" />
                   For Contributors (Users)
                 </span>
                 <span className="font-mono text-xs text-emerald-400">
@@ -128,7 +128,7 @@ export default function HomePage() {
                 </span>
               </div>
 
-              <h2 className="mt-5 text-2xl font-bold tracking-tight text-zinc-50">
+              <h2 className="mt-5 text-xl font-bold tracking-tight text-zinc-50 sm:text-2xl">
                 Film Everyday Chores &amp; Get Paid Privately
               </h2>
               <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
@@ -166,21 +166,21 @@ export default function HomePage() {
               <div className="flex flex-col gap-2.5 sm:flex-row">
                 <Link
                   href="/tasks"
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
+                  className="inline-flex min-h-[44px] w-full flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 sm:w-auto"
                 >
                   <span>Enter Contributor App</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-4 w-4 shrink-0" />
                 </Link>
                 <Link
                   href="/record/task_laundry_01"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950/70 px-4 py-3 text-sm font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950/70 px-4 py-3 text-sm font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 sm:w-auto"
                 >
-                  <Camera className="h-4 w-4 text-emerald-400" />
+                  <Camera className="h-4 w-4 shrink-0 text-emerald-400" />
                   <span>Demo Recorder</span>
                 </Link>
               </div>
               {pendingPayoutUsd > 0 && (
-                <div className="mt-3 flex items-center justify-between rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs">
                   <span className="text-zinc-400">
                     You have{" "}
                     <strong className="font-mono text-emerald-300">
@@ -202,12 +202,12 @@ export default function HomePage() {
           {/* Robotics & AI Labs Section (Completely Separated Portal) */}
           <div
             id="labs"
-            className="scroll-mt-24 flex flex-col justify-between rounded-2xl border border-amber-500/30 bg-zinc-900/80 p-7 shadow-xl shadow-amber-950/20 backdrop-blur-sm transition hover:border-amber-400/50"
+            className="scroll-mt-24 flex min-w-0 flex-col justify-between rounded-2xl border border-amber-500/30 bg-zinc-900/80 p-5 shadow-xl shadow-amber-950/20 backdrop-blur-sm transition hover:border-amber-400/50 sm:p-7"
           >
-            <div>
-              <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-amber-300">
-                  <FlaskConical className="h-3.5 w-3.5" />
+                  <FlaskConical className="h-3.5 w-3.5 shrink-0" />
                   For Robotics &amp; AI Labs
                 </span>
                 <span className="font-mono text-xs text-amber-400">
@@ -215,7 +215,7 @@ export default function HomePage() {
                 </span>
               </div>
 
-              <h2 className="mt-5 text-2xl font-bold tracking-tight text-zinc-50">
+              <h2 className="mt-5 text-xl font-bold tracking-tight text-zinc-50 sm:text-2xl">
                 Source Verified POV Datasets Confidentially
               </h2>
               <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
@@ -252,11 +252,11 @@ export default function HomePage() {
             <div className="mt-7 border-t border-zinc-800 pt-5">
               <Link
                 href="/labs"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-5 py-3 text-sm font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-5 py-3 text-sm font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/25"
               >
-                <Database className="h-4 w-4 text-amber-400" />
+                <Database className="h-4 w-4 shrink-0 text-amber-400" />
                 <span>Open Robotics Lab Console</span>
-                <ArrowRight className="h-4 w-4" />
+                <ArrowRight className="h-4 w-4 shrink-0" />
               </Link>
               <p className="mt-3 text-center font-mono text-[11px] text-zinc-500">
                 Isolated from the Contributor App · For data buyers &amp; robotics teams
@@ -266,8 +266,8 @@ export default function HomePage() {
         </div>
 
         {/* Network Snapshot */}
-        <div className="mt-10 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
+        <div className="mt-8 grid grid-cols-1 gap-4 sm:mt-10 sm:grid-cols-3">
+          <div className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
               Shielded Bounty Pool
             </p>
@@ -279,7 +279,7 @@ export default function HomePage() {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
+          <div className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
               Verified POV Footage
             </p>
@@ -291,7 +291,7 @@ export default function HomePage() {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
+          <div className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
               Privacy Stack
             </p>
@@ -308,9 +308,9 @@ export default function HomePage() {
       {/* 4-Step Privacy Pipeline */}
       <section
         id="pipeline"
-        className="relative scroll-mt-20 mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8"
+        className="relative scroll-mt-20 mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-14 lg:px-8"
       >
-        <div className="mb-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div className="mb-8 flex flex-col justify-between gap-4 sm:mb-10 sm:flex-row sm:items-end">
           <div>
             <p className="font-mono text-xs uppercase tracking-widest text-emerald-400">
               End-to-End Privacy Architecture
@@ -332,7 +332,7 @@ export default function HomePage() {
             return (
               <div
                 key={item.step}
-                className="group relative flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 transition hover:border-zinc-700"
+                className="group relative flex min-w-0 flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 transition hover:border-zinc-700 sm:p-7"
               >
                 <div>
                   <div className="mb-5 flex items-center justify-between">
@@ -377,15 +377,15 @@ export default function HomePage() {
       </section>
 
       {/* Side-by-Side Comparison */}
-      <section className="relative mx-auto max-w-7xl px-4 pb-20 pt-8 sm:px-6 lg:px-8">
-        <div className="grid gap-6 lg:grid-cols-2">
+      <section className="relative mx-auto max-w-7xl px-4 pb-14 pt-6 sm:px-6 sm:pb-20 sm:pt-8 lg:px-8">
+        <div className="grid gap-5 sm:gap-6 lg:grid-cols-2">
           {/* Why Public Chains Fail */}
-          <div className="rounded-2xl border border-red-500/20 bg-zinc-900/70 p-7">
+          <div className="min-w-0 rounded-2xl border border-red-500/20 bg-zinc-900/70 p-5 sm:p-7">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 text-red-400">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 text-red-400">
                 <ShieldAlert className="h-5 w-5" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="font-mono text-xs uppercase tracking-wider text-red-400">
                   Status Quo Risk
                 </p>
@@ -421,12 +421,12 @@ export default function HomePage() {
           </div>
 
           {/* How EgoShield Protects Both Sides */}
-          <div className="rounded-2xl border border-emerald-500/25 bg-zinc-900/70 p-7">
+          <div className="min-w-0 rounded-2xl border border-emerald-500/25 bg-zinc-900/70 p-5 sm:p-7">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
                 <ShieldCheck className="h-5 w-5" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="font-mono text-xs uppercase tracking-wider text-emerald-400">
                   EgoShield Guarantee
                 </p>
