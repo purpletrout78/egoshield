@@ -7,6 +7,7 @@ import {
   Camera,
   CheckCircle2,
   Database,
+  ExternalLink,
   EyeOff,
   FileLock2,
   FlaskConical,
@@ -19,8 +20,20 @@ import {
   Wallet,
   XCircle,
 } from "lucide-react";
-import { DEFAULT_TASKS, loadSubmissions, loadTasks } from "@/lib/store";
-import type { PovTask, SubmissionRecord } from "@/types/egoshield";
+import {
+  EGOSHIELD_POOL_ADDRESS,
+  EGOSHIELD_POOL_CHAIN_ID,
+} from "@/lib/egoshield-contract";
+import {
+  fetchOnChainPoolStats,
+  fetchSubmissionsFromBackend,
+  fetchTasksFromBackend,
+} from "@/lib/store";
+import type {
+  OnChainPoolStats,
+  PovTask,
+  SubmissionRecord,
+} from "@/types/egoshield";
 
 const PIPELINE_STEPS = [
   {
@@ -45,8 +58,8 @@ const PIPELINE_STEPS = [
     step: "03",
     title: "Nym Mixnet Routing",
     description:
-      "Upload packets and payout claims traverse the Nym Mixnet to sever IP addresses, home upload timing, and contributor device fingerprints from on-chain state.",
-    badge: "Network Unlinkability",
+      "Upload packets and payout claims traverse 3-hop Sphinx routing on the Nym Mixnet with round-trip verification so zero contributor IP addresses are ever logged.",
+    badge: "3-Hop Sphinx Verified",
     icon: Network,
     accent: "amber",
   },
@@ -54,33 +67,77 @@ const PIPELINE_STEPS = [
     step: "04",
     title: "AnomaPay Shielded Payout",
     description:
-      "Robotics labs fund shielded escrow commitments on BNB Chain. Contributors settle privately to their 4-key AnomaPay PayAddress with selective disclosure proofs for tax/audit compliance.",
+      "Robotics labs register confidential escrow commitments on EgoShieldPool (BSC Testnet). Contributors settle privately to their 4-key AnomaPay PayAddress with verifiable audit proofs.",
     badge: "AnomaPay · BNB Chain",
     icon: Wallet,
     accent: "amber",
   },
 ] as const;
 
+function shortenAddress(address: string): string {
+  if (address.length <= 12) return address;
+  return `${address.slice(0, 6)}...${address.slice(-4)}`;
+}
+
 export default function HomePage() {
-  const [tasks, setTasks] = useState<PovTask[]>(DEFAULT_TASKS);
+  const [tasks, setTasks] = useState<PovTask[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [poolStats, setPoolStats] = useState<OnChainPoolStats | null>(null);
+  const [isLoadingLive, setIsLoadingLive] = useState<boolean>(true);
 
   useEffect(() => {
-    setTasks(loadTasks());
-    setSubmissions(loadSubmissions());
+    let cancelled = false;
+
+    const loadLiveState = async () => {
+      try {
+        const [tasksRes, subsRes, chainRes] = await Promise.allSettled([
+          fetchTasksFromBackend(),
+          fetchSubmissionsFromBackend(),
+          fetchOnChainPoolStats(),
+        ]);
+
+        if (cancelled) return;
+
+        if (tasksRes.status === "fulfilled") {
+          setTasks(tasksRes.value.tasks);
+        }
+        if (subsRes.status === "fulfilled") {
+          setSubmissions(subsRes.value.submissions);
+        }
+        if (chainRes.status === "fulfilled") {
+          setPoolStats(chainRes.value);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingLive(false);
+        }
+      }
+    };
+
+    void loadLiveState();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const totalBountyPoolUsd = tasks.reduce(
     (sum, t) => sum + t.ratePerMinUsd * t.targetMinutes,
     0
   );
-  const totalMinutesCollected = tasks.reduce(
-    (sum, t) => sum + t.completedMinutes,
-    0
-  );
   const pendingPayoutUsd = submissions
     .filter((s) => s.status === "pending_payout")
     .reduce((sum, s) => sum + s.payoutUsd, 0);
+
+  const liveContractAddress =
+    poolStats?.contractAddress || EGOSHIELD_POOL_ADDRESS;
+  const contractExplorerUrl = `https://testnet.bscscan.com/address/${liveContractAddress}`;
+  const onChainBountiesCount = poolStats?.rpcHealthy
+    ? poolStats.totalBounties
+    : tasks.length;
+  const onChainSettlementsCount = poolStats?.totalSettlements ?? 0;
+  const onChainSettledClipsCount = poolStats?.totalSettledClips ?? 0;
+  const featuredTaskId = tasks[0]?.id ?? "task_laundry_01";
 
   return (
     <div className="relative overflow-hidden">
@@ -111,7 +168,10 @@ export default function HomePage() {
         </div>
 
         {/* Dedicated Separated Portals: Users (Contributors) vs. Robotics Labs */}
-        <div id="portals" className="mt-9 grid gap-5 sm:mt-12 sm:gap-6 lg:grid-cols-2">
+        <div
+          id="portals"
+          className="mt-9 grid gap-5 sm:mt-12 sm:gap-6 lg:grid-cols-2"
+        >
           {/* Contributor (Users) Section */}
           <div
             id="contributors"
@@ -124,7 +184,11 @@ export default function HomePage() {
                   For Contributors (Users)
                 </span>
                 <span className="font-mono text-xs text-emerald-400">
-                  {tasks.length} active bounties
+                  {isLoadingLive && tasks.length === 0
+                    ? "Syncing live bounties..."
+                    : `${tasks.length} active ${
+                        tasks.length === 1 ? "bounty" : "bounties"
+                      }`}
                 </span>
               </div>
 
@@ -141,22 +205,29 @@ export default function HomePage() {
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                   <span>
-                    <strong className="text-zinc-100">On-device privacy shield:</strong>{" "}
+                    <strong className="text-zinc-100">
+                      On-device privacy shield:
+                    </strong>{" "}
                     faces blurred, audio stripped, and EXIF removed locally.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                   <span>
-                    <strong className="text-zinc-100">Hidden home network:</strong>{" "}
-                    submissions routed through the Nym Mixnet.
+                    <strong className="text-zinc-100">
+                      Hidden home network:
+                    </strong>{" "}
+                    submissions verified through 3-hop Nym Mixnet Sphinx routing.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                   <span>
-                    <strong className="text-zinc-100">Shielded AnomaPay payouts:</strong>{" "}
-                    unlinkable earnings on BNB Chain with private tax receipts.
+                    <strong className="text-zinc-100">
+                      Shielded AnomaPay payouts:
+                    </strong>{" "}
+                    unlinkable earnings anchored on BNB Chain with private tax
+                    receipts.
                   </span>
                 </li>
               </ul>
@@ -172,7 +243,7 @@ export default function HomePage() {
                   <ArrowRight className="h-4 w-4 shrink-0" />
                 </Link>
                 <Link
-                  href="/record/task_laundry_01"
+                  href={`/record/${featuredTaskId}`}
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950/70 px-4 py-3 text-sm font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 sm:w-auto"
                 >
                   <Camera className="h-4 w-4 shrink-0 text-emerald-400" />
@@ -219,31 +290,41 @@ export default function HomePage() {
                 Source Verified POV Datasets Confidentially
               </h2>
               <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
-                Publish private egocentric data bounties for Vision-Language-Action
-                (VLA) and humanoid training—without revealing your task priorities,
-                labeling budgets, or treasury flows to competitors.
+                Publish private egocentric data bounties for
+                Vision-Language-Action (VLA) and humanoid training—without
+                revealing your task priorities, labeling budgets, or treasury
+                flows to competitors.
               </p>
 
               <ul className="mt-5 space-y-2.5 text-sm text-zinc-300">
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                   <span>
-                    <strong className="text-zinc-100">Pseudonymous lab aliases:</strong>{" "}
-                    fund shielded escrow commitments without doxxing your R&amp;D roadmap.
+                    <strong className="text-zinc-100">
+                      Pseudonymous lab aliases:
+                    </strong>{" "}
+                    register shielded escrow commitments on-chain without
+                    doxxing your R&amp;D roadmap.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                   <span>
-                    <strong className="text-zinc-100">Pre-sanitized compliance:</strong>{" "}
-                    every incoming clip is face-redacted, audio-free, and motion-scored.
+                    <strong className="text-zinc-100">
+                      Pre-sanitized compliance:
+                    </strong>{" "}
+                    every incoming clip is face-redacted, audio-free, and
+                    Gemini Vision verified.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                   <span>
-                    <strong className="text-zinc-100">End-to-end encrypted delivery:</strong>{" "}
-                    AES-256-GCM clips with SHA-256 commitments decryptable only by your lab.
+                    <strong className="text-zinc-100">
+                      End-to-end encrypted delivery:
+                    </strong>{" "}
+                    AES-256-GCM clips with SHA-256 commitments decryptable only
+                    by your lab.
                   </span>
                 </li>
               </ul>
@@ -259,47 +340,91 @@ export default function HomePage() {
                 <ArrowRight className="h-4 w-4 shrink-0" />
               </Link>
               <p className="mt-3 text-center font-mono text-[11px] text-zinc-500">
-                Isolated from the Contributor App · For data buyers &amp; robotics teams
+                Isolated from the Contributor App · For data buyers &amp;
+                robotics teams
               </p>
             </div>
           </div>
         </div>
 
-        {/* Network Snapshot */}
+        {/* Live On-Chain Network Snapshot (100% Real BSC Testnet & Backend Data) */}
         <div className="mt-8 grid grid-cols-1 gap-4 sm:mt-10 sm:grid-cols-3">
           <div className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
-              Shielded Bounty Pool
+              On-Chain Bounties
             </p>
             <p className="mt-1.5 font-mono text-2xl font-bold text-zinc-100">
-              ${totalBountyPoolUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              {isLoadingLive && !poolStats && tasks.length === 0
+                ? "—"
+                : onChainBountiesCount.toLocaleString()}
             </p>
             <p className="mt-1 text-xs text-emerald-400">
-              Across {tasks.length} active chore datasets
+              {tasks.length > 0
+                ? `$${totalBountyPoolUsd.toLocaleString(undefined, {
+                    maximumFractionDigits: 0,
+                  })} escrow pool · ${tasks.length} live dataset${
+                    tasks.length === 1 ? "" : "s"
+                  }`
+                : isLoadingLive
+                  ? "Querying BSC Testnet & backend..."
+                  : "Live EgoShieldPool commitments"}
             </p>
           </div>
 
           <div className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
             <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
-              Verified POV Footage
+              On-Chain Shielded Settlements
             </p>
             <p className="mt-1.5 font-mono text-2xl font-bold text-zinc-100">
-              {totalMinutesCollected.toLocaleString()} min
+              {isLoadingLive && !poolStats
+                ? "—"
+                : `${onChainSettlementsCount.toLocaleString()} ${
+                    onChainSettlementsCount === 1 ? "batch" : "batches"
+                  }`}
             </p>
             <p className="mt-1 text-xs text-zinc-400">
-              100% face &amp; audio scrubbed on-device
+              {poolStats?.rpcHealthy
+                ? `${onChainSettledClipsCount.toLocaleString()} verified ${
+                    onChainSettledClipsCount === 1 ? "clip" : "clips"
+                  } settled on EgoShieldPool`
+                : isLoadingLive
+                  ? "Reading live BSC Testnet state..."
+                  : `${onChainSettledClipsCount.toLocaleString()} verified clips indexed`}
             </p>
           </div>
 
           <div className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 backdrop-blur-sm">
-            <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
-              Privacy Stack
-            </p>
-            <p className="mt-1.5 font-mono text-2xl font-bold text-amber-300">
-              AnomaPay + Nym
-            </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              Shielded BNB Chain settlement &amp; mixnet routing
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-mono text-xs uppercase tracking-wider text-zinc-500">
+                Verified Contract
+              </p>
+              <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-emerald-400">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    poolStats?.rpcHealthy
+                      ? "bg-emerald-400"
+                      : isLoadingLive
+                        ? "animate-pulse bg-amber-400"
+                        : "bg-zinc-500"
+                  }`}
+                />
+                <span>Chain {EGOSHIELD_POOL_CHAIN_ID}</span>
+              </span>
+            </div>
+            <a
+              href={contractExplorerUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1.5 inline-flex min-h-[32px] max-w-full items-center gap-1.5 font-mono text-xl font-bold text-amber-300 transition hover:text-amber-200 sm:text-2xl"
+              title={liveContractAddress}
+            >
+              <span className="truncate">
+                {shortenAddress(liveContractAddress)}
+              </span>
+              <ExternalLink className="h-4 w-4 shrink-0" />
+            </a>
+            <p className="mt-1 truncate font-mono text-xs text-zinc-400">
+              EgoShieldPool · BSC Testnet Explorer
             </p>
           </div>
         </div>
@@ -320,8 +445,9 @@ export default function HomePage() {
             </h2>
           </div>
           <p className="max-w-md text-sm text-zinc-400">
-            Every frame is sanitized before upload, every upload is cryptographically
-            committed, and every payout is unlinkable on public block explorers.
+            Every frame is sanitized before upload, every upload is
+            cryptographically committed, and every payout is unlinkable on
+            public block explorers.
           </p>
         </div>
 
@@ -399,22 +525,31 @@ export default function HomePage() {
               <li className="flex items-start gap-3">
                 <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
                 <span>
-                  <strong className="text-zinc-100">Exposed Home Interiors &amp; Identity:</strong>{" "}
-                  Raw chore uploads leak family faces, mail, screens, and background voice recordings to cloud annotators.
+                  <strong className="text-zinc-100">
+                    Exposed Home Interiors &amp; Identity:
+                  </strong>{" "}
+                  Raw chore uploads leak family faces, mail, screens, and
+                  background voice recordings to cloud annotators.
                 </span>
               </li>
               <li className="flex items-start gap-3">
                 <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
                 <span>
-                  <strong className="text-zinc-100">Doxxed Contributor Income:</strong>{" "}
-                  Direct ERC-20/BNB payouts publish exact earnings, home upload schedules, and linked personal wallets on BscScan forever.
+                  <strong className="text-zinc-100">
+                    Doxxed Contributor Income:
+                  </strong>{" "}
+                  Direct ERC-20/BNB payouts publish exact earnings, home upload
+                  schedules, and linked personal wallets on BscScan forever.
                 </span>
               </li>
               <li className="flex items-start gap-3">
                 <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
                 <span>
-                  <strong className="text-zinc-100">Leaked Robotics R&amp;D Roadmaps:</strong>{" "}
-                  Public lab bounties reveal which manipulation primitives and hardware domains competing AI labs are training next.
+                  <strong className="text-zinc-100">
+                    Leaked Robotics R&amp;D Roadmaps:
+                  </strong>{" "}
+                  Public lab bounties reveal which manipulation primitives and
+                  hardware domains competing AI labs are training next.
                 </span>
               </li>
             </ul>
@@ -440,22 +575,33 @@ export default function HomePage() {
               <li className="flex items-start gap-3">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                 <span>
-                  <strong className="text-zinc-100">Local Privacy Scrubbing:</strong>{" "}
-                  Faces, audio tracks, and device EXIF are stripped on-device before AES-256-GCM encryption—never stored in plaintext.
+                  <strong className="text-zinc-100">
+                    Local Privacy Scrubbing:
+                  </strong>{" "}
+                  Faces, audio tracks, and device EXIF are stripped on-device
+                  before AES-256-GCM encryption—never stored in plaintext.
                 </span>
               </li>
               <li className="flex items-start gap-3">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                 <span>
-                  <strong className="text-zinc-100">Shielded BNB Payouts + Audit Proofs:</strong>{" "}
-                  BscScan only sees a pool commitment and nullifier hash; contributors retain a private JSON selective-disclosure receipt.
+                  <strong className="text-zinc-100">
+                    Shielded BNB Payouts + Audit Proofs:
+                  </strong>{" "}
+                  BscScan only sees an EgoShieldPool commitment and spent
+                  nullifier hash; contributors retain a private JSON
+                  selective-disclosure receipt.
                 </span>
               </li>
               <li className="flex items-start gap-3">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                 <span>
-                  <strong className="text-zinc-100">Confidential Lab Aliases &amp; Escrow:</strong>{" "}
-                  Robotics teams fund shielded escrow commitments under pseudonymous aliases while receiving verified, high-motion POV clips.
+                  <strong className="text-zinc-100">
+                    Confidential Lab Aliases &amp; Escrow:
+                  </strong>{" "}
+                  Robotics teams register shielded escrow commitments under
+                  pseudonymous aliases while receiving verified, high-motion POV
+                  clips.
                 </span>
               </li>
             </ul>

@@ -7,12 +7,14 @@ import {
   CheckCircle2,
   Database,
   Download,
+  ExternalLink,
   Eye,
   FileLock2,
   FlaskConical,
   HardDrive,
   Loader2,
   Lock,
+  Network,
   PlusCircle,
   RefreshCw,
   ShieldAlert,
@@ -63,6 +65,49 @@ function formatAiProvider(mode: AiVerificationResult["mode"]): string {
   return "Local Heuristic QA";
 }
 
+function renderNymProofBadge(sub: SubmissionRecord) {
+  if (sub.nymRouting?.sphinxEchoVerified) {
+    return (
+      <span
+        title={`3-Hop Sphinx Echo Verified · Gateway ${
+          sub.nymRouting.gatewayId ?? "Active"
+        } · Zero IP Logged`}
+        className="inline-flex max-w-full items-center gap-1 rounded-full bg-cyan-500/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-200 ring-1 ring-cyan-500/35"
+      >
+        <Network className="h-3 w-3 shrink-0" />
+        <span className="truncate">
+          Sphinx Verified · {sub.nymRouting.latencyMs}ms · Zero IP
+        </span>
+      </span>
+    );
+  }
+
+  if (sub.nymRouting?.isLiveMixnet || sub.privacyChecklist.nymMixnetRouted) {
+    return (
+      <span
+        title={
+          sub.nymRouting?.mixnetAddress
+            ? `Nym Mixnet: ${sub.nymRouting.mixnetAddress}`
+            : "Routed via Nym Mixnet"
+        }
+        className="inline-flex max-w-full items-center gap-1 rounded-full bg-amber-500/10 px-2.5 py-0.5 font-mono text-[10px] font-medium text-amber-300 ring-1 ring-amber-500/30"
+      >
+        <Network className="h-3 w-3 shrink-0" />
+        <span className="truncate">
+          Nym Routed
+          {sub.nymRouting?.latencyMs ? ` · ${sub.nymRouting.latencyMs}ms` : ""}
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-zinc-800 px-2.5 py-0.5 font-mono text-[10px] font-medium text-zinc-400">
+      Direct
+    </span>
+  );
+}
+
 export default function LabsPage() {
   const [title, setTitle] = useState<string>("");
   const [category, setCategory] = useState<TaskCategory>("Kitchen");
@@ -79,12 +124,18 @@ export default function LabsPage() {
   const [isCreatingBounty, setIsCreatingBounty] = useState<boolean>(false);
 
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
-  const [storageMode, setStorageMode] = useState<BackendStorageMode | null>(null);
+  const [storageMode, setStorageMode] = useState<BackendStorageMode | null>(
+    null
+  );
   const [isRefreshingClips, setIsRefreshingClips] = useState<boolean>(false);
-  const [inspectedSub, setInspectedSub] = useState<SubmissionRecord | null>(null);
+  const [inspectedSub, setInspectedSub] = useState<SubmissionRecord | null>(
+    null
+  );
 
   const [isDecrypting, setIsDecrypting] = useState<boolean>(false);
-  const [decryptedVideoUrl, setDecryptedVideoUrl] = useState<string | null>(null);
+  const [decryptedVideoUrl, setDecryptedVideoUrl] = useState<string | null>(
+    null
+  );
   const [decryptError, setDecryptError] = useState<string | null>(null);
 
   const refreshClips = useCallback(async () => {
@@ -180,7 +231,9 @@ export default function LabsPage() {
     const parsedTarget = Number.parseInt(targetMinutes, 10);
 
     if (!title.trim() || !labAlias.trim() || !description.trim()) {
-      setFormError("Please fill in the task title, lab alias, and description.");
+      setFormError(
+        "Please fill in the task title, lab alias, and description."
+      );
       return;
     }
     if (Number.isNaN(parsedRate) || parsedRate <= 0) {
@@ -237,7 +290,9 @@ export default function LabsPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-xs text-amber-300">
             <FlaskConical className="h-3.5 w-3.5 shrink-0" />
-            <span>Isolated Robotics Lab Console · Confidential Procurement</span>
+            <span>
+              Isolated Robotics Lab Console · Confidential Procurement
+            </span>
           </div>
           <Link
             href="/"
@@ -250,9 +305,11 @@ export default function LabsPage() {
           Robotics Lab Bounty Portal
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-zinc-400">
-          Post pseudonymous POV data bounties without leaking your robotics R&amp;D
-          roadmap to competitors. Inspect incoming SHA-256 commitments and
-          AES-256-GCM encrypted clip metadata before payout release.
+          Post pseudonymous POV data bounties anchored on{" "}
+          <code className="font-mono text-amber-300">EgoShieldPool</code>{" "}
+          without leaking your robotics R&amp;D roadmap to competitors. Inspect
+          incoming Nym Mixnet Sphinx proofs, SHA-256 commitments, and
+          AES-256-GCM encrypted clip payloads.
         </p>
       </div>
 
@@ -268,7 +325,7 @@ export default function LabsPage() {
             </h2>
             <p className="text-xs text-zinc-400">
               New bounties publish immediately to the contributor marketplace
-              with a shielded escrow commitment.
+              with a real on-chain escrow commitment on BSC Testnet.
             </p>
           </div>
         </div>
@@ -394,9 +451,9 @@ export default function LabsPage() {
 
           {createdTask && (
             <div className="flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300 sm:flex-row sm:items-center">
-              <div className="flex min-w-0 items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span className="break-words">
+              <div className="flex min-w-0 items-start gap-2 sm:items-center">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 sm:mt-0" />
+                <span className="min-w-0 break-words">
                   Published <strong>{createdTask.title}</strong> with escrow
                   commitment{" "}
                   <code className="font-mono">
@@ -404,12 +461,27 @@ export default function LabsPage() {
                   </code>
                 </span>
               </div>
-              <Link
-                href="/tasks"
-                className="shrink-0 font-semibold underline hover:text-emerald-200"
-              >
-                View in Marketplace →
-              </Link>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {createdTask.escrowTxHash && (
+                  <a
+                    href={`https://testnet.bscscan.com/tx/${createdTask.escrowTxHash}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-mono text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                    title={createdTask.escrowTxHash}
+                  >
+                    <span>BscScan On-Chain Escrow Tx</span>
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                  </a>
+                )}
+                <Link
+                  href="/tasks"
+                  className="shrink-0 font-semibold underline hover:text-emerald-200"
+                >
+                  View in Marketplace →
+                </Link>
+              </div>
             </div>
           )}
 
@@ -447,8 +519,8 @@ export default function LabsPage() {
                 Incoming Encrypted Clips
               </h2>
               <p className="text-xs text-zinc-400">
-                All contributor payloads arrive redacted, AI-verified, and
-                AES-256-GCM sealed.
+                All contributor payloads arrive redacted, Nym Sphinx routed,
+                AI-verified, and AES-256-GCM sealed.
               </p>
             </div>
           </div>
@@ -470,7 +542,7 @@ export default function LabsPage() {
               type="button"
               onClick={() => void refreshClips()}
               disabled={isRefreshingClips}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRefreshingClips ? "animate-spin" : ""}`}
@@ -527,7 +599,7 @@ export default function LabsPage() {
                     </span>
                   </div>
 
-                  {/* AI Verification Pill */}
+                  {/* AI Verification + Nym Mixnet Proof Pills */}
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {sub.aiVerification ? (
                       <span
@@ -557,6 +629,8 @@ export default function LabsPage() {
                         Not AI Verified
                       </span>
                     )}
+
+                    {renderNymProofBadge(sub)}
                   </div>
 
                   {/* Privacy Tags & Truncated SHA-256 Commitment */}
@@ -570,11 +644,6 @@ export default function LabsPage() {
                       {sub.privacyChecklist.audioStripped && (
                         <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
                           Muted
-                        </span>
-                      )}
-                      {sub.privacyChecklist.nymMixnetRouted && (
-                        <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-amber-300">
-                          Nym
                         </span>
                       )}
                     </div>
@@ -614,133 +683,131 @@ export default function LabsPage() {
 
             {/* Desktop Table */}
             <div className="mt-4 hidden overflow-x-auto lg:block">
-              <table className="w-full min-w-[960px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-zinc-800 font-mono text-[11px] uppercase tracking-wider text-zinc-500">
-                  <th className="py-3 pr-4">Task / Lab</th>
-                  <th className="py-3 pr-4">SHA-256 Commitment</th>
-                  <th className="py-3 pr-4">AI Verification</th>
-                  <th className="py-3 pr-4">AES-256-GCM Key</th>
-                  <th className="py-3 pr-4">QA Motion</th>
-                  <th className="py-3 pr-4">Redaction</th>
-                  <th className="py-3 text-right">Payload</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/80">
-                {submissions.map((sub) => (
-                  <tr key={sub.id} className="hover:bg-zinc-950/50">
-                    <td className="py-3.5 pr-4">
-                      <p className="font-medium text-zinc-100">{sub.taskTitle}</p>
-                      <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                        {sub.labAlias} · {sub.durationSec}s
-                      </p>
-                    </td>
-                    <td className="py-3.5 pr-4 font-mono text-zinc-300">
-                      {sub.contentCommitmentSha256.slice(0, 14)}...
-                    </td>
-                    <td className="py-3.5 pr-4">
-                      {sub.aiVerification ? (
-                        <span
-                          title={`${sub.aiVerification.detectedAction} — ${sub.aiVerification.reason}`}
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                            sub.aiVerification.verified
-                              ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/30"
-                              : "bg-red-500/10 text-red-300 ring-1 ring-red-500/30"
-                          }`}
-                        >
-                          {sub.aiVerification.verified ? (
-                            <CheckCircle2 className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <XCircle className="h-3 w-3 shrink-0" />
-                          )}
-                          <span>
-                            {sub.aiVerification.verified
-                              ? `Verified ${sub.aiVerification.confidence}% · ${truncateAction(
-                                  sub.aiVerification.detectedAction,
-                                  22
-                                )}`
-                              : `Rejected (${sub.aiVerification.confidence}%)`}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center rounded-full bg-zinc-800/80 px-2.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          Not AI Verified
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 pr-4 font-mono text-amber-300/90">
-                      {sub.encryptionKeyFingerprint}
-                    </td>
-                    <td className="py-3.5 pr-4">
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                          sub.qa.passed
-                            ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/25"
-                            : "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
-                        }`}
-                      >
-                        {sub.qa.motionScore}/100
-                      </span>
-                    </td>
-                    <td className="py-3.5 pr-4">
-                      <div className="flex flex-wrap gap-1.5">
-                        {sub.privacyChecklist.faceRedactionEnabled && (
-                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                            Face Blur
-                          </span>
-                        )}
-                        {sub.privacyChecklist.audioStripped && (
-                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                            Muted
-                          </span>
-                        )}
-                        {sub.privacyChecklist.nymMixnetRouted && (
-                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                            Nym
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-3.5 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        {sub.encryptedClipUrl && (
-                          <a
-                            href={sub.encryptedClipUrl}
-                            download={`${sub.id}.enc`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[11px] text-amber-200 transition hover:bg-amber-500/20"
-                            title="Download raw AES-256-GCM .enc ciphertext"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                            <span>.enc</span>
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openInspector(sub)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Inspect</span>
-                        </button>
-                      </div>
-                    </td>
+              <table className="w-full min-w-[1040px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-800 font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                    <th className="py-3 pr-4">Task / Lab</th>
+                    <th className="py-3 pr-4">SHA-256 Commitment</th>
+                    <th className="py-3 pr-4">AI Verification</th>
+                    <th className="py-3 pr-4">Nym Mixnet Proof</th>
+                    <th className="py-3 pr-4">AES-256-GCM Key</th>
+                    <th className="py-3 pr-4">QA &amp; Redaction</th>
+                    <th className="py-3 text-right">Payload</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/80">
+                  {submissions.map((sub) => (
+                    <tr key={sub.id} className="hover:bg-zinc-950/50">
+                      <td className="py-3.5 pr-4">
+                        <p className="font-medium text-zinc-100">
+                          {sub.taskTitle}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                          {sub.labAlias} · {sub.durationSec}s
+                        </p>
+                      </td>
+                      <td className="py-3.5 pr-4 font-mono text-zinc-300">
+                        {sub.contentCommitmentSha256.slice(0, 14)}...
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        {sub.aiVerification ? (
+                          <span
+                            title={`${sub.aiVerification.detectedAction} — ${sub.aiVerification.reason}`}
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                              sub.aiVerification.verified
+                                ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/30"
+                                : "bg-red-500/10 text-red-300 ring-1 ring-red-500/30"
+                            }`}
+                          >
+                            {sub.aiVerification.verified ? (
+                              <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <XCircle className="h-3 w-3 shrink-0" />
+                            )}
+                            <span>
+                              {sub.aiVerification.verified
+                                ? `Verified ${sub.aiVerification.confidence}% · ${truncateAction(
+                                    sub.aiVerification.detectedAction,
+                                    20
+                                  )}`
+                                : `Rejected (${sub.aiVerification.confidence}%)`}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded-full bg-zinc-800/80 px-2.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                            Not AI Verified
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        {renderNymProofBadge(sub)}
+                      </td>
+                      <td className="py-3.5 pr-4 font-mono text-amber-300/90">
+                        {sub.encryptionKeyFingerprint}
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
+                              sub.qa.passed
+                                ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/25"
+                                : "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
+                            }`}
+                          >
+                            {sub.qa.motionScore}/100
+                          </span>
+                          {sub.privacyChecklist.faceRedactionEnabled && (
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                              Face Blur
+                            </span>
+                          )}
+                          {sub.privacyChecklist.audioStripped && (
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                              Muted
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {sub.encryptedClipUrl && (
+                            <a
+                              href={sub.encryptedClipUrl}
+                              download={`${sub.id}.enc`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[11px] text-amber-200 transition hover:bg-amber-500/20"
+                              title="Download raw AES-256-GCM .enc ciphertext"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>.enc</span>
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openInspector(sub)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>Inspect</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </>
         )}
       </section>
 
-      {/* Encrypted Payload Metadata & Decryption Modal */}
+      {/* Encrypted Payload Metadata & Decryption Modal (Bottom-sheet on mobile) */}
       {inspectedSub && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl sm:p-6">
+          <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl sm:rounded-2xl sm:p-6">
             <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-4">
               <div className="min-w-0">
                 <div className="inline-flex items-center gap-1.5 font-mono text-xs text-emerald-400">
@@ -754,7 +821,7 @@ export default function LabsPage() {
               <button
                 type="button"
                 onClick={closeInspector}
-                className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-100"
+                className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-zinc-100"
                 aria-label="Close modal"
               >
                 <X className="h-4 w-4" />
@@ -775,7 +842,7 @@ export default function LabsPage() {
                     <Brain className="h-4 w-4 text-cyan-400" />
                     <span>AI Chore Verification</span>
                   </span>
-                  <div className="flex items-center gap-2 font-mono text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
                     <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-300">
                       {formatAiProvider(inspectedSub.aiVerification.mode)}
                     </span>
@@ -816,6 +883,69 @@ export default function LabsPage() {
               </div>
             )}
 
+            {/* Nym Mixnet Proof Summary inside Modal */}
+            <div className="mt-4 rounded-xl border border-cyan-500/25 bg-cyan-500/5 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-zinc-200">
+                  <Network className="h-4 w-4 text-cyan-300" />
+                  <span>Nym Mixnet Proof</span>
+                </span>
+                {renderNymProofBadge(inspectedSub)}
+              </div>
+
+              <dl className="mt-3 grid gap-2.5 font-mono text-xs sm:grid-cols-2">
+                <div className="min-w-0">
+                  <dt className="text-[11px] text-zinc-500">Gateway ID</dt>
+                  <dd className="mt-0.5 break-all text-zinc-200">
+                    {inspectedSub.nymRouting?.gatewayId || "Not Assigned"}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[11px] text-zinc-500">
+                    Zero-IP-Logged Status
+                  </dt>
+                  <dd
+                    className={`mt-0.5 font-semibold ${
+                      inspectedSub.nymRouting?.zeroIpStored ||
+                      inspectedSub.nymRouting?.sphinxEchoVerified
+                        ? "text-emerald-400"
+                        : inspectedSub.privacyChecklist.nymMixnetRouted
+                          ? "text-amber-300"
+                          : "text-zinc-400"
+                    }`}
+                  >
+                    {inspectedSub.nymRouting?.zeroIpStored ||
+                    inspectedSub.nymRouting?.sphinxEchoVerified
+                      ? "Zero IP Logged (Verified)"
+                      : inspectedSub.privacyChecklist.nymMixnetRouted
+                        ? "Nym Routed · IP Shielded"
+                        : "Direct Upload"}
+                  </dd>
+                </div>
+                {inspectedSub.nymRouting && (
+                  <>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] text-zinc-500">
+                        Sphinx Hops &amp; Round-Trip Latency
+                      </dt>
+                      <dd className="mt-0.5 text-cyan-200">
+                        {inspectedSub.nymRouting.hops ?? 3}-hop Sphinx ·{" "}
+                        {inspectedSub.nymRouting.latencyMs}ms
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[11px] text-zinc-500">
+                        Mixnet Client Address
+                      </dt>
+                      <dd className="mt-0.5 truncate text-zinc-300" title={inspectedSub.nymRouting.mixnetAddress}>
+                        {inspectedSub.nymRouting.mixnetAddress}
+                      </dd>
+                    </div>
+                  </>
+                )}
+              </dl>
+            </div>
+
             <dl className="mt-4 space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 font-mono text-xs">
               <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-4">
                 <dt className="shrink-0 text-zinc-500">Submission ID</dt>
@@ -830,7 +960,9 @@ export default function LabsPage() {
                 </dd>
               </div>
               <div className="flex flex-wrap justify-between gap-2 sm:gap-4">
-                <dt className="shrink-0 text-zinc-500">Ciphertext Size / Raw Size</dt>
+                <dt className="shrink-0 text-zinc-500">
+                  Ciphertext Size / Raw Size
+                </dt>
                 <dd className="text-zinc-200">
                   {formatBytes(inspectedSub.encryptedSizeBytes)} /{" "}
                   {formatBytes(inspectedSub.videoSizeBytes)}

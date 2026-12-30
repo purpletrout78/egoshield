@@ -14,6 +14,7 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
+import { EGOSHIELD_POOL_ADDRESS } from "@/lib/egoshield-contract";
 import {
   BSC_TESTNET_CONFIG,
   inspectAnomaPayAddress,
@@ -21,6 +22,7 @@ import {
   type InspectedPayAddress,
   type VerifiedAuditReceiptResult,
 } from "@/lib/privacy-wallet";
+import { verifyNullifierOnChain } from "@/lib/store";
 import type { SettlementReceipt } from "@/types/egoshield";
 
 const BASE58_ALPHABET =
@@ -72,11 +74,16 @@ function buildAuditWrapperJson(receipt: SettlementReceipt): string {
       schema: "egoshield.selective-disclosure.v1",
       generatedAt: receipt.settledAt,
       receipt,
-      note: "Private selective disclosure proof for contributor tax/compliance verification. Public BscScan observers only see poolCommitment and nullifierHash.",
+      note: "Private selective disclosure proof for contributor tax/compliance verification. Public BscScan observers only see EgoShieldPool poolCommitment and nullifierHash.",
     },
     null,
     2
   );
+}
+
+function shortenAddress(address: string): string {
+  if (address.length <= 12) return address;
+  return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
 export default function AnomaVerifier({
@@ -141,7 +148,30 @@ export default function AnomaVerifier({
     setVerifyingReceipt(true);
     try {
       const verified = await verifySelectiveDisclosureReceipt(rawJson);
-      setReceiptResult(verified);
+      let enriched: VerifiedAuditReceiptResult = verified;
+
+      if (
+        verified.receipt?.nullifierHash &&
+        typeof verified.onChainNullifierUsed !== "boolean"
+      ) {
+        try {
+          const onChain = await verifyNullifierOnChain(
+            verified.receipt.nullifierHash
+          );
+          if (onChain.rpcHealthy) {
+            enriched = {
+              ...verified,
+              onChainNullifierUsed: onChain.used,
+              onChainContractAddress:
+                verified.onChainContractAddress ?? onChain.contractAddress,
+            };
+          }
+        } catch {
+          // Preserve client-side verification when RPC is unavailable
+        }
+      }
+
+      setReceiptResult(enriched);
     } finally {
       setVerifyingReceipt(false);
     }
@@ -211,6 +241,11 @@ export default function AnomaVerifier({
     await handleJsonFileRead(file);
   };
 
+  const verifiedContractAddress =
+    receiptResult?.onChainContractAddress ||
+    receiptResult?.receipt?.contractAddress ||
+    EGOSHIELD_POOL_ADDRESS;
+
   return (
     <section className="mt-8 min-w-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70 sm:mt-10">
       {/* Header */}
@@ -225,7 +260,7 @@ export default function AnomaVerifier({
                 AnomaPay &amp; Selective Disclosure Cryptographic Verifier
               </h2>
               <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300">
-                Client-Side Zero-Trust Audit
+                Client-Side + On-Chain BSC Testnet Audit
               </span>
             </div>
             <p className="mt-1 text-xs text-zinc-400">
@@ -233,8 +268,9 @@ export default function AnomaVerifier({
               <code className="break-all font-mono text-zinc-300">
                 @anomaorg/anoma-app-sdk
               </code>{" "}
-              and recompute SHA-256 selective disclosure audit receipts to
-              detect even 1-character or $0.01 tampering.
+              and recompute SHA-256 selective disclosure audit receipts against{" "}
+              <code className="font-mono text-amber-300">EgoShieldPool</code>{" "}
+              nullifiers on BSC Testnet.
             </p>
           </div>
         </div>
@@ -245,7 +281,7 @@ export default function AnomaVerifier({
         <button
           type="button"
           onClick={() => setActiveTab("payaddress")}
-          className={`inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition sm:w-auto sm:justify-start ${
+          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition sm:w-auto sm:justify-start ${
             activeTab === "payaddress"
               ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200"
               : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
@@ -258,7 +294,7 @@ export default function AnomaVerifier({
         <button
           type="button"
           onClick={() => setActiveTab("receipt")}
-          className={`inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition sm:w-auto sm:justify-start ${
+          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition sm:w-auto sm:justify-start ${
             activeTab === "receipt"
               ? "border-cyan-500/45 bg-cyan-500/15 text-cyan-200"
               : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
@@ -290,7 +326,7 @@ export default function AnomaVerifier({
                 }}
                 placeholder="Paste a 135-byte AnomaPay PayAddress to decode its 4 public keys & CRC32 checksum..."
                 spellCheck={false}
-                className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-3 font-mono text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 sm:text-xs"
+                className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-3 font-mono text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 sm:text-sm"
               />
             </div>
 
@@ -299,7 +335,7 @@ export default function AnomaVerifier({
                 type="button"
                 onClick={handleLoadMyPayAddress}
                 disabled={!currentPayAddress || verifyingAddress}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950/80 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950/80 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
               >
                 <KeyRound className="h-3.5 w-3.5 shrink-0" />
                 <span>Load My PayAddress</span>
@@ -312,7 +348,7 @@ export default function AnomaVerifier({
                   (!addressInput.trim() && !currentPayAddress) ||
                   verifyingAddress
                 }
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
               >
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span>Tamper Test (Flip 1 Char)</span>
@@ -322,7 +358,7 @@ export default function AnomaVerifier({
                 type="button"
                 onClick={handleVerifyAddressClick}
                 disabled={verifyingAddress || !addressInput.trim()}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
               >
                 {verifyingAddress ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -531,7 +567,7 @@ export default function AnomaVerifier({
                 }}
                 placeholder='Paste downloaded audit JSON here (e.g. { "schema": "egoshield.selective-disclosure.v1", "receipt": { ... } })...'
                 spellCheck={false}
-                className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5 font-mono text-base text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-500/50 focus:outline-none focus:ring-1 focus:ring-cyan-500/30 sm:text-xs"
+                className="mt-2 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5 font-mono text-base text-zinc-200 placeholder:text-zinc-600 focus:border-cyan-500/50 focus:outline-none focus:ring-1 focus:ring-cyan-500/30 sm:text-sm"
               />
             </div>
 
@@ -545,7 +581,7 @@ export default function AnomaVerifier({
                     ? `Load receipt ${latestReceipt.id}`
                     : "Claim a shielded payout above first to generate a receipt"
                 }
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950/80 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-cyan-500/50 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950/80 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-cyan-500/50 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" />
                 <span>Load Latest Receipt</span>
@@ -558,7 +594,7 @@ export default function AnomaVerifier({
                   (!receiptJsonInput.trim() && !latestReceipt) ||
                   verifyingReceipt
                 }
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
               >
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span>Tamper Test (+$0.01)</span>
@@ -568,7 +604,7 @@ export default function AnomaVerifier({
                 type="button"
                 onClick={() => runReceiptVerification(receiptJsonInput)}
                 disabled={verifyingReceipt || !receiptJsonInput.trim()}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
               >
                 {verifyingReceipt ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -604,21 +640,58 @@ export default function AnomaVerifier({
                         </p>
                       </div>
                     </div>
+
+                    {typeof receiptResult.onChainNullifierUsed === "boolean" && (
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-[11px] font-semibold ring-1 ${
+                          receiptResult.onChainNullifierUsed
+                            ? "bg-emerald-500/20 text-emerald-200 ring-emerald-400/40"
+                            : "bg-amber-500/15 text-amber-200 ring-amber-400/40"
+                        }`}
+                      >
+                        {receiptResult.onChainNullifierUsed ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                        ) : (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        )}
+                        <span>
+                          {receiptResult.onChainNullifierUsed
+                            ? "On-Chain Nullifier: SPENT ON BSC TESTNET"
+                            : "On-Chain Nullifier: NOT FOUND"}
+                        </span>
+                      </span>
+                    )}
                   </div>
                 ) : (
-                  <div className="flex min-w-0 items-start gap-2.5 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3.5">
-                    <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
-                    <div className="min-w-0">
-                      <p className="font-mono text-xs font-bold tracking-wide text-red-300">
-                        {receiptResult.proofHashMatches
-                          ? "INVALID PAYADDRESS / AUDIT FAILED"
-                          : "TAMPERED / HASH MISMATCH"}
-                      </p>
-                      <p className="mt-0.5 break-words text-xs text-red-200/85">
-                        {receiptResult.error ??
-                          "Recomputed SHA-256 proof digest does not match the claimed selectiveDisclosureProof."}
-                      </p>
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3.5">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
+                      <div className="min-w-0">
+                        <p className="font-mono text-xs font-bold tracking-wide text-red-300">
+                          {receiptResult.proofHashMatches
+                            ? "INVALID PAYADDRESS / AUDIT FAILED"
+                            : "TAMPERED / HASH MISMATCH"}
+                        </p>
+                        <p className="mt-0.5 break-words text-xs text-red-200/85">
+                          {receiptResult.error ??
+                            "Recomputed SHA-256 proof digest does not match the claimed selectiveDisclosureProof."}
+                        </p>
+                      </div>
                     </div>
+
+                    {typeof receiptResult.onChainNullifierUsed === "boolean" && (
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-[11px] font-semibold ring-1 ${
+                          receiptResult.onChainNullifierUsed
+                            ? "bg-emerald-500/20 text-emerald-200 ring-emerald-400/40"
+                            : "bg-amber-500/15 text-amber-200 ring-amber-400/40"
+                        }`}
+                      >
+                        {receiptResult.onChainNullifierUsed
+                          ? "On-Chain Nullifier: SPENT ON BSC TESTNET"
+                          : "On-Chain Nullifier: NOT FOUND"}
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -628,7 +701,7 @@ export default function AnomaVerifier({
                   <div className="min-w-0 space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/85 p-3.5 font-mono text-xs sm:p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/90 pb-2.5">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                        SHA-256 Proof Integrity Comparison
+                        SHA-256 Proof &amp; On-Chain Integrity Comparison
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
                         <span
@@ -653,6 +726,20 @@ export default function AnomaVerifier({
                             ? "PayAddress: VALID"
                             : "PayAddress: INVALID"}
                         </span>
+                        {typeof receiptResult.onChainNullifierUsed ===
+                          "boolean" && (
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ring-1 ${
+                              receiptResult.onChainNullifierUsed
+                                ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                                : "bg-amber-500/15 text-amber-300 ring-amber-500/30"
+                            }`}
+                          >
+                            {receiptResult.onChainNullifierUsed
+                              ? "On-Chain Nullifier: SPENT ON BSC TESTNET"
+                              : "On-Chain Nullifier: NOT FOUND"}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -682,9 +769,9 @@ export default function AnomaVerifier({
                   </div>
                 )}
 
-                {/* Receipt Summary + BscScan Link */}
+                {/* Receipt Summary + EgoShieldPool & BscScan Links */}
                 {receiptResult.receipt && (
-                  <div className="flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-4 sm:flex-row sm:items-center">
+                  <div className="flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950/75 p-4 lg:flex-row lg:items-center">
                     <div className="grid min-w-0 gap-3 font-mono text-xs sm:grid-cols-3 sm:gap-6">
                       <div className="min-w-0">
                         <p className="text-[10px] uppercase tracking-wider text-zinc-500">
@@ -720,18 +807,33 @@ export default function AnomaVerifier({
                       </div>
                     </div>
 
-                    {receiptResult.receipt.isLiveTestnetTx &&
-                      receiptResult.receipt.txHash && (
-                        <a
-                          href={`${BSC_TESTNET_CONFIG.explorerUrl}/tx/${receiptResult.receipt.txHash}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex min-h-[42px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 sm:w-auto"
-                        >
-                          <span>Verify Tx on BscScan Testnet</span>
-                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                        </a>
-                      )}
+                    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                      <a
+                        href={`${BSC_TESTNET_CONFIG.explorerUrl}/address/${verifiedContractAddress}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 font-mono text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/20 sm:w-auto"
+                        title={verifiedContractAddress}
+                      >
+                        <span>
+                          EgoShieldPool ({shortenAddress(verifiedContractAddress)})
+                        </span>
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      </a>
+
+                      {receiptResult.receipt.isLiveTestnetTx &&
+                        receiptResult.receipt.txHash && (
+                          <a
+                            href={`${BSC_TESTNET_CONFIG.explorerUrl}/tx/${receiptResult.receipt.txHash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 sm:w-auto"
+                          >
+                            <span>Verify Tx on BscScan</span>
+                            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                          </a>
+                        )}
+                    </div>
                   </div>
                 )}
               </div>

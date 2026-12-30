@@ -6,17 +6,24 @@ import {
   ArrowRight,
   Camera,
   Clock,
+  Loader2,
   Lock,
   RefreshCw,
   Search,
   Shield,
   SlidersHorizontal,
 } from "lucide-react";
-import { DEFAULT_TASKS, fetchTasksFromBackend, loadTasks } from "@/lib/store";
+import {
+  fetchSubmissionsFromBackend,
+  fetchTasksFromBackend,
+  loadSubmissions,
+  loadTasks,
+} from "@/lib/store";
 import type {
   BackendStorageMode,
   PovTask,
   PrivacyProtocol,
+  SubmissionRecord,
   TaskCategory,
 } from "@/types/egoshield";
 
@@ -33,30 +40,55 @@ function protocolBadgeClasses(_protocol: PrivacyProtocol): string {
   return "border-cyan-500/30 bg-cyan-500/10 text-cyan-300";
 }
 
+function formatMinutes(minutes: number): string {
+  if (minutes <= 0) return "0";
+  const rounded = Number(minutes.toFixed(2));
+  return Number.isInteger(rounded) ? rounded.toString() : rounded.toFixed(1);
+}
+
 export default function TasksPage() {
-  const [tasks, setTasks] = useState<PovTask[]>(DEFAULT_TASKS);
-  const [storageMode, setStorageMode] = useState<BackendStorageMode | null>(null);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
-  const [selectedCategory, setSelectedCategory] = useState<"All" | TaskCategory>("All");
+  const [tasks, setTasks] = useState<PovTask[]>([]);
+  const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [storageMode, setStorageMode] = useState<BackendStorageMode | null>(
+    null
+  );
+  const [isSyncing, setIsSyncing] = useState<boolean>(true);
+  const [selectedCategory, setSelectedCategory] = useState<
+    "All" | TaskCategory
+  >("All");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   const syncTasks = useCallback(async () => {
     setIsSyncing(true);
     try {
-      const { tasks: synced, storageMode: mode } = await fetchTasksFromBackend();
-      setTasks(synced);
-      setStorageMode(mode);
+      const [tasksRes, subsRes] = await Promise.all([
+        fetchTasksFromBackend(),
+        fetchSubmissionsFromBackend(),
+      ]);
+      setTasks(tasksRes.tasks);
+      setSubmissions(subsRes.submissions);
+      setStorageMode(tasksRes.storageMode);
     } catch {
       setTasks(loadTasks());
+      setSubmissions(loadSubmissions());
     } finally {
       setIsSyncing(false);
     }
   }, []);
 
   useEffect(() => {
-    setTasks(loadTasks());
     void syncTasks();
   }, [syncTasks]);
+
+  // Compute exact real dataset progress strictly from actual stored submissions
+  const realMinutesByTask = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const sub of submissions) {
+      const current = map.get(sub.taskId) ?? 0;
+      map.set(sub.taskId, current + Math.max(0, sub.durationSec) / 60);
+    }
+    return map;
+  }, [submissions]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -177,7 +209,9 @@ export default function TasksPage() {
       {/* Results Count */}
       <div className="mt-5 flex flex-col gap-1 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
         <span className="font-mono">
-          Showing {filteredTasks.length} of {tasks.length} active POV bounties
+          {isSyncing && tasks.length === 0
+            ? "Loading live bounties from backend..."
+            : `Showing ${filteredTasks.length} of ${tasks.length} active POV bounties`}
         </span>
         <span className="font-mono text-emerald-400/90">
           All clips encrypted client-side with AES-256-GCM
@@ -185,7 +219,12 @@ export default function TasksPage() {
       </div>
 
       {/* Task Cards Grid */}
-      {filteredTasks.length === 0 ? (
+      {isSyncing && tasks.length === 0 ? (
+        <div className="mt-8 flex items-center justify-center gap-2.5 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-10 text-sm text-zinc-400">
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+          <span>Syncing live bounties &amp; dataset progress...</span>
+        </div>
+      ) : filteredTasks.length === 0 ? (
         <div className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8 text-center sm:p-12">
           <p className="text-sm font-medium text-zinc-300">
             No POV tasks match your current filters.
@@ -204,16 +243,17 @@ export default function TasksPage() {
       ) : (
         <div className="mt-6 grid gap-4 sm:gap-5 md:grid-cols-2 lg:grid-cols-3">
           {filteredTasks.map((task) => {
+            const realMinutes = realMinutesByTask.get(task.id) ?? 0;
             const pct = Math.min(
               100,
-              Math.round((task.completedMinutes / Math.max(1, task.targetMinutes)) * 100)
+              Math.round((realMinutes / Math.max(1, task.targetMinutes)) * 100)
             );
             return (
               <article
                 key={task.id}
                 className="flex min-w-0 flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 transition hover:border-zinc-700 sm:p-6"
               >
-                <div>
+                <div className="min-w-0">
                   {/* Top Row: Category & Privacy Protocol */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="rounded-md border border-zinc-700/80 bg-zinc-950/70 px-2.5 py-0.5 font-mono text-[11px] font-medium text-zinc-300">
@@ -224,18 +264,32 @@ export default function TasksPage() {
                         task.privacyProtocol
                       )}`}
                     >
-                      <Lock className="h-3 w-3" />
+                      <Lock className="h-3 w-3 shrink-0" />
                       {task.privacyProtocol}
                     </span>
                   </div>
 
-                  {/* Title & Confidential Lab */}
+                  {/* Title, Confidential Lab & Real On-Chain Escrow Tx Link */}
                   <h2 className="mt-4 text-lg font-semibold leading-snug text-zinc-100">
                     {task.title}
                   </h2>
-                  <p className="mt-1 font-mono text-xs text-zinc-500">
-                    Sponsor: <span className="text-zinc-300">{task.labAlias}</span>
-                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-mono text-xs text-zinc-500">
+                      Sponsor:{" "}
+                      <span className="text-zinc-300">{task.labAlias}</span>
+                    </p>
+                    {task.escrowTxHash && (
+                      <a
+                        href={`https://testnet.bscscan.com/tx/${task.escrowTxHash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-amber-300 transition hover:border-amber-400/60 hover:bg-amber-500/20"
+                        title={`Verify on-chain bounty escrow tx ${task.escrowTxHash}`}
+                      >
+                        <span>On-Chain Escrow ↗</span>
+                      </a>
+                    )}
+                  </div>
 
                   <p className="mt-3 text-sm leading-relaxed text-zinc-400">
                     {task.description}
@@ -249,7 +303,9 @@ export default function TasksPage() {
                       </p>
                       <p className="font-mono text-lg font-bold text-emerald-400">
                         ${task.ratePerMinUsd.toFixed(2)}{" "}
-                        <span className="text-xs font-normal text-zinc-400">/ min</span>
+                        <span className="text-xs font-normal text-zinc-400">
+                          / min
+                        </span>
                       </p>
                     </div>
                     <div className="text-right">
@@ -263,12 +319,13 @@ export default function TasksPage() {
                     </div>
                   </div>
 
-                  {/* Progress Bar */}
+                  {/* Real Dataset Progress (zero fake minutes) */}
                   <div className="mt-4">
-                    <div className="flex items-center justify-between font-mono text-xs">
+                    <div className="flex items-center justify-between gap-2 font-mono text-xs">
                       <span className="text-zinc-400">Dataset Progress</span>
                       <span className="text-zinc-300">
-                        {task.completedMinutes} / {task.targetMinutes} min ({pct}%)
+                        {formatMinutes(realMinutes)} / {task.targetMinutes} min
+                        ({pct}%)
                       </span>
                     </div>
                     <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
