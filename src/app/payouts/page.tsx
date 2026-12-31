@@ -74,6 +74,7 @@ import type {
   WithdrawalRecord,
 } from "@/types/egoshield";
 import AnomaVerifier from "@/components/AnomaVerifier";
+import NymAuditPanel from "@/components/NymAuditPanel";
 
 const DEFAULT_PRIVACY_PROTOCOL = "Nym + AnomaPay" as const;
 const EVM_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
@@ -1834,6 +1835,9 @@ export default function PayoutsPage() {
               currentPayAddress={keyring?.payAddress ?? null}
               latestReceipt={receipts[0] ?? null}
             />
+
+            {/* Nym Mixnet Privacy Diagnostics, Outbound Flow Audit & Leak Detector */}
+            <NymAuditPanel />
           </div>
         )}
       </section>
