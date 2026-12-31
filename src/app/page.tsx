@@ -54,10 +54,10 @@ const HOW_IT_WORKS_STEPS = [
   },
   {
     step: "03",
-    title: "Cash Out Real tBNB Anytime",
+    title: "Cash Out tBNB Anytime",
     description:
-      "Keep your earnings private in your Shielded Balance or withdraw real tBNB to any fresh BSC Testnet wallet in 1 tap—no crypto app required to start.",
-    badge: "1-Tap Real tBNB Cash-Out",
+      "Keep your earnings private in your Shielded Balance or withdraw tBNB to any fresh BSC Testnet wallet in 1 tap—no crypto app required to start.",
+    badge: "1-Tap tBNB Cash-Out",
     icon: Wallet,
     accent: "amber",
   },
@@ -190,7 +190,7 @@ export default function HomePage() {
               Prop up your phone, film quick hands-only tasks like folding
               laundry or washing dishes, and earn for every verified minute.
               Your face is blurred and audio is muted automatically on-device,
-              while your earnings stay private until you cash out real tBNB.
+              while your earnings stay private until you cash out tBNB.
             </p>
 
             {/* Primary & Secondary CTAs */}
@@ -224,7 +224,7 @@ export default function HomePage() {
               </div>
               <div className="flex items-center gap-2 rounded-xl border border-zinc-800/80 bg-zinc-900/50 px-3 py-2 text-xs font-medium text-zinc-200">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                <span>Cash out real tBNB anytime</span>
+                <span>Cash out tBNB anytime</span>
               </div>
             </div>
 
@@ -601,7 +601,7 @@ export default function HomePage() {
               </h3>
               <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
                 Record hands-only household tasks right from your phone browser.
-                Your home stays private, and you withdraw real tBNB whenever you
+                Your home stays private, and you withdraw tBNB whenever you
                 choose.
               </p>
 
@@ -629,7 +629,7 @@ export default function HomePage() {
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                   <span>
                     <strong className="text-zinc-100">
-                      1-tap real tBNB cash-out:
+                      1-tap tBNB cash-out:
                     </strong>{" "}
                     withdraw to any fresh BSC Testnet address with private tax
                     receipts.

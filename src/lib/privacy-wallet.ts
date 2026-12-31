@@ -1186,7 +1186,7 @@ export interface WithdrawShieldedBalanceParams {
 }
 
 /**
- * Step 2: Unshields / cashes out real tBNB on BNB Smart Chain Testnet (Chain 97)
+ * Step 2: Unshields / cashes out tBNB on BNB Smart Chain Testnet (Chain 97)
  * from the funded EgoShield relayer directly to any `0x...` BSC wallet address.
  * Never fabricates transactions on failure.
  */

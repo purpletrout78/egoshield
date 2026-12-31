@@ -177,7 +177,7 @@ export default function PayoutsPage() {
   // Collapsible Advanced Privacy & Wallet Controls
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
 
-  // Cash-Out Real tBNB Drawer state
+  // Cash-Out tBNB Drawer state
   const [cashOutOpen, setCashOutOpen] = useState<boolean>(false);
   const [cashOutAddress, setCashOutAddress] = useState<string>("");
   const [cashingOut, setCashingOut] = useState<boolean>(false);
@@ -599,7 +599,7 @@ export default function PayoutsPage() {
       setCashOutError(
         err instanceof Error
           ? err.message
-          : "Could not complete real tBNB withdrawal."
+          : "Could not complete tBNB withdrawal."
       );
     } finally {
       setCashingOut(false);
@@ -640,7 +640,7 @@ export default function PayoutsPage() {
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-zinc-400">
             Claim verified chore clips into your shielded balance with zero gas
-            needed, then withdraw real tBNB to any BSC Testnet wallet whenever
+            needed, then withdraw tBNB to any BSC Testnet wallet whenever
             you want.
           </p>
         </div>
@@ -688,14 +688,14 @@ export default function PayoutsPage() {
           </div>
 
           <div className="mt-6 space-y-3">
-            {/* Celebratory Real tBNB Withdrawal Success Banner */}
+            {/* Celebratory tBNB Withdrawal Success Banner */}
             {latestWithdrawal && (
               <div className="rounded-xl border border-emerald-400/50 bg-emerald-500/15 p-4 text-xs text-emerald-100">
                 <div className="flex items-start gap-2.5">
                   <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold text-emerald-200">
-                      Real tBNB Sent to Your Wallet!
+                      tBNB Sent to Your Wallet!
                     </p>
                     <p className="mt-1 leading-relaxed text-emerald-100/90">
                       Transferred{" "}
@@ -719,14 +719,14 @@ export default function PayoutsPage() {
                       rel="noreferrer"
                       className="mt-3 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-3.5 py-2 text-xs font-bold text-zinc-950 transition hover:bg-emerald-300 sm:w-auto"
                     >
-                      <span>View Real tBNB Transfer on BscScan ↗</span>
+                      <span>View tBNB Transfer on BscScan ↗</span>
                     </a>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Toggle Cash-Out Real tBNB Drawer */}
+            {/* Toggle Cash-Out tBNB Drawer */}
             <button
               type="button"
               onClick={() => {
@@ -739,7 +739,7 @@ export default function PayoutsPage() {
               <span>
                 {cashOutOpen
                   ? "Hide Cash-Out Drawer"
-                  : "Cash Out Real tBNB to Wallet"}
+                  : "Cash Out tBNB to Wallet"}
               </span>
             </button>
 
@@ -822,12 +822,12 @@ export default function PayoutsPage() {
                   {cashingOut ? (
                     <>
                       <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                      <span>Sending Real tBNB on BSC Testnet...</span>
+                      <span>Sending tBNB on BSC Testnet...</span>
                     </>
                   ) : (
                     <>
                       <ArrowUpRight className="h-4 w-4 shrink-0" />
-                      <span>Unshield &amp; Send Real tBNB Now</span>
+                      <span>Unshield &amp; Send tBNB Now</span>
                     </>
                   )}
                 </button>
@@ -998,7 +998,7 @@ export default function PayoutsPage() {
                 Step 2: Withdraw / Unshield
               </p>
               <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
-                Sends real tBNB to any fresh BSC Testnet{" "}
+                Sends tBNB to any fresh BSC Testnet{" "}
                 <code className="font-mono text-emerald-300">0x</code> wallet
                 whenever you cash out.
               </p>
@@ -1007,13 +1007,13 @@ export default function PayoutsPage() {
         </div>
       </section>
 
-      {/* Real Cash-Out History Section (shown whenever real withdrawals exist) */}
+      {/* Cash-Out History Section (shown whenever withdrawals exist) */}
       {withdrawals.length > 0 && (
         <section className="mt-7 min-w-0">
           <div className="mb-3.5 flex flex-wrap items-end justify-between gap-2">
             <div className="min-w-0">
               <h2 className="text-lg font-semibold text-zinc-100">
-                Real Cash-Out History (tBNB Transfers)
+                Cash-Out History (tBNB Transfers)
               </h2>
               <p className="text-xs text-zinc-400">
                 Confirmed BSC Testnet tBNB payouts sent from your Shielded

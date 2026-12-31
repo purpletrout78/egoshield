@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import QRCode from "qrcode";
 import {
   Activity,
   AlertTriangle,
@@ -13,6 +14,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Copy,
   Cpu,
   EyeOff,
   FileKey,
@@ -22,14 +24,17 @@ import {
   MapPinOff,
   MicOff,
   Network,
+  QrCode,
   RotateCcw,
   ScanFace,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Square,
   Upload,
   Video,
+  X,
   XCircle,
 } from "lucide-react";
 import { encryptVideoBlob } from "@/lib/crypto";
@@ -319,6 +324,13 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
   const [inputMode, setInputMode] = useState<InputMode>("demo");
   const [cameraNotice, setCameraNotice] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
+
+  // Desktop -> Mobile QR Handoff state
+  const [isDesktopDevice, setIsDesktopDevice] = useState(false);
+  const [showMobileQrModal, setShowMobileQrModal] = useState(false);
+  const [mobileCaptureUrl, setMobileCaptureUrl] = useState("");
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [copiedMobileLink, setCopiedMobileLink] = useState(false);
 
   const [faceRedactionEnabled, setFaceRedactionEnabled] = useState(true);
   const [audioStripped, setAudioStripped] = useState(true);
@@ -611,6 +623,63 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     setNymGatewayId(result.gatewayId);
     setNymIsLive(result.isLiveMixnet);
     setNymErrorNote(result.error ?? null);
+  };
+
+  // Detect desktop vs mobile, handle `?mode=camera` from scanned QR code, and generate local QR image
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const isMobileUa =
+      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+        navigator.userAgent
+      );
+    const desktop = !isMobileUa && window.innerWidth >= 768;
+    setIsDesktopDevice(desktop);
+
+    const searchParams = new URLSearchParams(window.location.search);
+    if (searchParams.get("mode") === "camera") {
+      setInputMode("camera");
+    }
+
+    const url = `${window.location.origin}/record/${encodeURIComponent(
+      task.id
+    )}?mode=camera`;
+    setMobileCaptureUrl(url);
+
+    let cancelled = false;
+    void QRCode.toDataURL(url, {
+      width: 240,
+      margin: 2,
+      color: { dark: "#09090b", light: "#ffffff" },
+    })
+      .then((dataUrl) => {
+        if (!cancelled) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        // Fallback silently if canvas QR generation fails
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [task.id]);
+
+  const handleSelectMyCamera = () => {
+    if (isDesktopDevice && inputMode !== "camera") {
+      setShowMobileQrModal(true);
+      return;
+    }
+    setInputMode("camera");
+  };
+
+  const handleCopyMobileCaptureUrl = async () => {
+    if (!mobileCaptureUrl) return;
+    try {
+      await navigator.clipboard.writeText(mobileCaptureUrl);
+      setCopiedMobileLink(true);
+      window.setTimeout(() => setCopiedMobileLink(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
   };
 
   const stopCameraStream = useCallback(() => {
@@ -1851,36 +1920,50 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         <div className="min-w-0 space-y-3 lg:col-span-8">
           {/* Compact Mode Segmented Switch */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 sm:inline-flex sm:w-auto">
-              <button
-                type="button"
-                disabled={isRecording}
-                onClick={() => setInputMode("camera")}
-                className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
-                  inputMode === "camera"
-                    ? "bg-emerald-500 text-zinc-950 shadow-sm"
-                    : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
-                } disabled:cursor-not-allowed disabled:opacity-50`}
-              >
-                <Camera className="h-4 w-4 shrink-0" />
-                <span className="truncate">My Camera</span>
-              </button>
-              <button
-                type="button"
-                disabled={isRecording}
-                onClick={() => {
-                  setCameraNotice(null);
-                  setInputMode("demo");
-                }}
-                className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 sm:inline-flex sm:w-auto">
+                <button
+                  type="button"
+                  disabled={isRecording}
+                  onClick={handleSelectMyCamera}
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                    inputMode === "camera"
+                      ? "bg-emerald-500 text-zinc-950 shadow-sm"
+                      : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
+                  } disabled:cursor-not-allowed disabled:opacity-50`}
+                >
+                  <Camera className="h-4 w-4 shrink-0" />
+                  <span className="truncate">My Camera</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => {
+                    setCameraNotice(null);
+                    setInputMode("demo");
+                  }}
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
                   inputMode === "demo"
                     ? "bg-emerald-500 text-zinc-950 shadow-sm"
                     : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
                 } disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                <Film className="h-4 w-4 shrink-0" />
-                <span className="truncate">Sample POV Video</span>
-              </button>
+                  <Film className="h-4 w-4 shrink-0" />
+                  <span className="truncate">Sample POV Video</span>
+                </button>
+              </div>
+
+              {isDesktopDevice && (
+                <button
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => setShowMobileQrModal(true)}
+                  className="hidden min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50 md:inline-flex"
+                >
+                  <QrCode className="h-4 w-4 shrink-0" />
+                  <span>Film on Phone (QR)</span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -2601,6 +2684,136 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop -> Mobile QR Handoff Modal */}
+      {showMobileQrModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mobile-qr-handoff-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-emerald-500/30 bg-zinc-950 p-6 shadow-2xl shadow-emerald-950/40">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
+                  <Smartphone className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3
+                    id="mobile-qr-handoff-title"
+                    className="text-base font-bold text-zinc-100"
+                  >
+                    Scan to Film POV on Your Phone
+                  </h3>
+                  <p className="font-mono text-[11px] text-emerald-300">
+                    {task.title} · ${task.ratePerMinUsd.toFixed(2)}/min
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMobileQrModal(false)}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 transition hover:text-zinc-100"
+                aria-label="Close QR dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Crisp Client-Side QR Code (Zero External API Calls) */}
+            <div className="mt-5 flex flex-col items-center">
+              <div className="rounded-2xl border-2 border-emerald-500/40 bg-white p-3.5 shadow-lg">
+                {qrDataUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={qrDataUrl}
+                    alt={`QR code to film ${task.title} on mobile`}
+                    width={220}
+                    height={220}
+                    className="h-[220px] w-[220px]"
+                  />
+                ) : (
+                  <div className="flex h-[220px] w-[220px] items-center justify-center text-zinc-500">
+                    <Loader2 className="h-6 w-6 animate-spin" />
+                  </div>
+                )}
+              </div>
+              <p className="mt-2.5 font-mono text-[11px] text-zinc-400">
+                Opens directly in mobile camera mode · No app install needed
+              </p>
+            </div>
+
+            {/* 3 Quick Steps */}
+            <ol className="mt-4 space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-xs text-zinc-300">
+              <li className="flex items-start gap-2">
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 font-mono text-[10px] font-bold text-emerald-300">
+                  1
+                </span>
+                <span>Point your phone camera at this QR code and tap the link.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 font-mono text-[10px] font-bold text-emerald-300">
+                  2
+                </span>
+                <span>Prop or mount your phone hands-free facing your workspace.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 font-mono text-[10px] font-bold text-emerald-300">
+                  3
+                </span>
+                <span>Record with automatic face blur, muted audio &amp; private payout.</span>
+              </li>
+            </ol>
+
+            {/* Actions: Copy Link + Escape Hatch to Laptop Webcam */}
+            <div className="mt-4 space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyMobileCaptureUrl()}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-100 transition hover:border-emerald-500/50 hover:text-emerald-300"
+              >
+                {copiedMobileLink ? (
+                  <>
+                    <Check className="h-4 w-4 text-emerald-400" />
+                    <span className="text-emerald-300">Mobile Capture Link Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4" />
+                    <span>Copy Mobile Capture Link</span>
+                  </>
+                )}
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileQrModal(false);
+                    setInputMode("camera");
+                  }}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                >
+                  <Camera className="h-3.5 w-3.5 shrink-0" />
+                  <span>Use Laptop Webcam</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileQrModal(false);
+                    setInputMode("demo");
+                  }}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                >
+                  <Film className="h-3.5 w-3.5 shrink-0" />
+                  <span>Sample POV Video</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
