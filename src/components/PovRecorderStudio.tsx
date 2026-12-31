@@ -54,8 +54,11 @@ import {
   sendMetadataViaNym,
   type NymConnectionState,
 } from "@/lib/nym-client";
+import { generateShieldedKeyring } from "@/lib/privacy-wallet";
 import {
   BNB_USD_RATE,
+  loadKeyring,
+  saveKeyring,
   submitRecordToBackend,
   uploadEncryptedClip,
 } from "@/lib/store";
@@ -1308,6 +1311,13 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
     setIsSubmitting(true);
     try {
+      let activeKeyring = loadKeyring();
+      if (!activeKeyring || !activeKeyring.payAddress) {
+        const fresh = await generateShieldedKeyring();
+        saveKeyring(fresh);
+        activeKeyring = fresh;
+      }
+
       const submissionId = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
       setSubmitStepLabel("Uploading AES-256-GCM ciphertext...");
@@ -1395,6 +1405,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         qa,
         aiVerification: aiVerification ?? undefined,
         status: "pending_payout",
+        contributorPayAddress: activeKeyring.payAddress,
         nymRouting,
       };
 

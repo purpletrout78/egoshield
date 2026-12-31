@@ -1,39 +1,50 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Brain,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   Download,
   ExternalLink,
-  Eye,
+  FileJson,
   FileLock2,
   FlaskConical,
   HardDrive,
   Loader2,
   Lock,
   Network,
+  Play,
   PlusCircle,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Unlock,
+  Wallet,
   X,
   XCircle,
 } from "lucide-react";
 import { decryptVideoBlob } from "@/lib/crypto";
 import {
+  addReceipt,
   createTaskOnBackend,
+  fetchReceiptsFromBackend,
   fetchSubmissionsFromBackend,
+  fetchTasksFromBackend,
+  loadReceipts,
   loadSubmissions,
+  loadTasks,
+  markSubmissionsSettled,
 } from "@/lib/store";
 import type {
   AiVerificationResult,
   BackendStorageMode,
   PovTask,
   PrivacyProtocol,
+  SettlementReceipt,
   SubmissionRecord,
   TaskCategory,
 } from "@/types/egoshield";
@@ -47,6 +58,19 @@ const CATEGORIES: TaskCategory[] = [
 ];
 
 const DEFAULT_PRIVACY_PROTOCOL: PrivacyProtocol = "Nym + AnomaPay";
+
+interface ApproveClipResponse {
+  ok?: boolean;
+  receipt?: SettlementReceipt;
+  submission?: SubmissionRecord;
+  explorerUrl?: string;
+  error?: string;
+}
+
+interface ApprovalSettlementInfo {
+  receipt?: SettlementReceipt;
+  explorerUrl?: string;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -63,6 +87,29 @@ function formatAiProvider(mode: AiVerificationResult["mode"]): string {
   if (mode === "gemini_vision") return "Gemini Vision Live";
   if (mode === "openai_vision") return "OpenAI Vision Live";
   return "Local Heuristic QA";
+}
+
+function getVideoExtension(mimeType?: string): "mp4" | "webm" {
+  if (mimeType && mimeType.toLowerCase().includes("mp4")) {
+    return "mp4";
+  }
+  return "webm";
+}
+
+function formatPercent(pct: number): string {
+  if (pct <= 0) return "0%";
+  if (pct < 1) return `${pct.toFixed(1)}%`;
+  return `${Math.round(pct)}%`;
+}
+
+function triggerBrowserDownload(url: string, filename: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
 }
 
 function renderNymProofBadge(sub: SubmissionRecord) {
@@ -108,7 +155,27 @@ function renderNymProofBadge(sub: SubmissionRecord) {
   );
 }
 
+function renderFairExchangeBadge(sub: SubmissionRecord) {
+  if (sub.status === "settled_privately") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-500/35">
+        <Unlock className="h-3 w-3 shrink-0" />
+        <span>Unlocked · Paid On-Chain</span>
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200 ring-1 ring-amber-500/35">
+      <Lock className="h-3 w-3 shrink-0" />
+      <span>Locked · Pay ${sub.payoutUsd.toFixed(2)} to Unlock</span>
+    </span>
+  );
+}
+
 export default function LabsPage() {
+  // Compact collapsible Create New Bounty panel state
+  const [createFormOpen, setCreateFormOpen] = useState<boolean>(false);
   const [title, setTitle] = useState<string>("");
   const [category, setCategory] = useState<TaskCategory>("Kitchen");
   const [labAlias, setLabAlias] = useState<string>("Confidential Lab #09");
@@ -123,39 +190,75 @@ export default function LabsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [isCreatingBounty, setIsCreatingBounty] = useState<boolean>(false);
 
+  // Real backend tasks + submissions + receipts state
+  const [tasks, setTasks] = useState<PovTask[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [receipts, setReceipts] = useState<SettlementReceipt[]>([]);
   const [storageMode, setStorageMode] = useState<BackendStorageMode | null>(
     null
   );
-  const [isRefreshingClips, setIsRefreshingClips] = useState<boolean>(false);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+
+  // Inspector Modal + Fair-Exchange approval + Decryption/Export state
   const [inspectedSub, setInspectedSub] = useState<SubmissionRecord | null>(
     null
   );
+  const [isApproving, setIsApproving] = useState<boolean>(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
+  const [settlementBySubId, setSettlementBySubId] = useState<
+    Record<string, ApprovalSettlementInfo>
+  >({});
 
   const [isDecrypting, setIsDecrypting] = useState<boolean>(false);
+  const [isDownloadingDecrypted, setIsDownloadingDecrypted] =
+    useState<boolean>(false);
+  const [decryptedBlob, setDecryptedBlob] = useState<Blob | null>(null);
   const [decryptedVideoUrl, setDecryptedVideoUrl] = useState<string | null>(
     null
   );
   const [decryptError, setDecryptError] = useState<string | null>(null);
+  const [manifestExportedId, setManifestExportedId] = useState<string | null>(
+    null
+  );
+  const videoPlayerRef = useRef<HTMLVideoElement | null>(null);
 
-  const refreshClips = useCallback(async () => {
-    setIsRefreshingClips(true);
+  const refreshConsoleData = useCallback(async () => {
+    setIsRefreshing(true);
     try {
-      const { submissions: synced, storageMode: mode } =
-        await fetchSubmissionsFromBackend();
-      setSubmissions(synced);
-      setStorageMode(mode);
+      const [tasksRes, subsRes, receiptsRes] = await Promise.all([
+        fetchTasksFromBackend(),
+        fetchSubmissionsFromBackend(),
+        fetchReceiptsFromBackend(),
+      ]);
+      setTasks(tasksRes.tasks);
+      setSubmissions(subsRes.submissions);
+      setReceipts(receiptsRes.receipts);
+      setStorageMode(
+        subsRes.storageMode === "vercel_blob" ||
+          tasksRes.storageMode === "vercel_blob"
+          ? "vercel_blob"
+          : "local_fallback"
+      );
+      setInspectedSub((prev) => {
+        if (!prev) return null;
+        const fresh = subsRes.submissions.find((item) => item.id === prev.id);
+        return fresh ?? prev;
+      });
     } catch {
+      setTasks(loadTasks());
       setSubmissions(loadSubmissions());
+      setReceipts(loadReceipts());
     } finally {
-      setIsRefreshingClips(false);
+      setIsRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
+    setTasks(loadTasks());
     setSubmissions(loadSubmissions());
-    void refreshClips();
-  }, [refreshClips]);
+    setReceipts(loadReceipts());
+    void refreshConsoleData();
+  }, [refreshConsoleData]);
 
   // Revoke decrypted object URL on change or unmount
   useEffect(() => {
@@ -166,13 +269,101 @@ export default function LabsPage() {
     };
   }, [decryptedVideoUrl]);
 
+  // Compute real per-bounty escrow budget metrics strictly from actual submissions
+  const campaignEscrowMetrics = useMemo(() => {
+    return tasks.map((task) => {
+      const taskSubs = submissions.filter((sub) => sub.taskId === task.id);
+      const unlockedSubs = taskSubs.filter(
+        (sub) => sub.status === "settled_privately"
+      );
+      const pendingSubs = taskSubs.filter(
+        (sub) => sub.status === "pending_payout"
+      );
+
+      const fundedUsd = task.ratePerMinUsd * task.targetMinutes;
+      const paidUsd = unlockedSubs.reduce((sum, sub) => sum + sub.payoutUsd, 0);
+      const pendingUsd = pendingSubs.reduce(
+        (sum, sub) => sum + sub.payoutUsd,
+        0
+      );
+      const remainingUsd = Math.max(0, fundedUsd - paidUsd);
+      const paidPct =
+        fundedUsd > 0 ? Math.min(100, (paidUsd / fundedUsd) * 100) : 0;
+
+      return {
+        task,
+        fundedUsd,
+        paidUsd,
+        pendingUsd,
+        remainingUsd,
+        paidPct,
+        unlockedCount: unlockedSubs.length,
+        pendingCount: pendingSubs.length,
+      };
+    });
+  }, [tasks, submissions]);
+
+  const portfolioTotals = useMemo(() => {
+    let totalFundedUsd = 0;
+    let totalPaidUsd = 0;
+    let totalPendingUsd = 0;
+    let totalUnlockedClips = 0;
+    let totalPendingClips = 0;
+
+    for (const item of campaignEscrowMetrics) {
+      totalFundedUsd += item.fundedUsd;
+      totalPaidUsd += item.paidUsd;
+      totalPendingUsd += item.pendingUsd;
+      totalUnlockedClips += item.unlockedCount;
+      totalPendingClips += item.pendingCount;
+    }
+
+    return {
+      totalFundedUsd,
+      totalPaidUsd,
+      totalPendingUsd,
+      totalRemainingUsd: Math.max(0, totalFundedUsd - totalPaidUsd),
+      totalUnlockedClips,
+      totalPendingClips,
+    };
+  }, [campaignEscrowMetrics]);
+
+  // Resolve any known receipt (from current session approval or synced receipts) for the inspected clip
+  const inspectedSettlementInfo = useMemo<ApprovalSettlementInfo | null>(() => {
+    if (!inspectedSub) return null;
+    const cached = settlementBySubId[inspectedSub.id];
+    if (cached) return cached;
+
+    const matchedReceipt = receipts.find(
+      (r) =>
+        (inspectedSub.settlementReceiptId &&
+          r.id === inspectedSub.settlementReceiptId) ||
+        r.submissionIds.includes(inspectedSub.id)
+    );
+    if (matchedReceipt) {
+      return {
+        receipt: matchedReceipt,
+        explorerUrl: matchedReceipt.txHash
+          ? `https://testnet.bscscan.com/tx/${matchedReceipt.txHash}`
+          : undefined,
+      };
+    }
+
+    return null;
+  }, [inspectedSub, settlementBySubId, receipts]);
+
   const openInspector = (sub: SubmissionRecord) => {
     if (decryptedVideoUrl) {
       URL.revokeObjectURL(decryptedVideoUrl);
     }
+    setDecryptedBlob(null);
     setDecryptedVideoUrl(null);
     setDecryptError(null);
     setIsDecrypting(false);
+    setIsDownloadingDecrypted(false);
+    setApproveError(null);
+    setIsApproving(false);
+    setManifestExportedId(null);
     setInspectedSub(sub);
   };
 
@@ -180,36 +371,83 @@ export default function LabsPage() {
     if (decryptedVideoUrl) {
       URL.revokeObjectURL(decryptedVideoUrl);
     }
+    setDecryptedBlob(null);
     setDecryptedVideoUrl(null);
     setDecryptError(null);
     setIsDecrypting(false);
+    setIsDownloadingDecrypted(false);
+    setApproveError(null);
+    setIsApproving(false);
+    setManifestExportedId(null);
     setInspectedSub(null);
   };
 
+  const ensureDecryptedClip = async (
+    sub: SubmissionRecord
+  ): Promise<{ blob: Blob; url: string }> => {
+    if (
+      inspectedSub?.id === sub.id &&
+      decryptedBlob &&
+      decryptedVideoUrl
+    ) {
+      return { blob: decryptedBlob, url: decryptedVideoUrl };
+    }
+
+    if (!sub.encryptedClipUrl || !sub.wrappedKeyBase64) {
+      throw new Error(
+        "Encrypted payload URL or wrapped AES-256-GCM session key is missing for this clip."
+      );
+    }
+
+    const response = await fetch(sub.encryptedClipUrl);
+    if (!response.ok) {
+      throw new Error(
+        `Failed to download encrypted payload (HTTP ${response.status}).`
+      );
+    }
+    const encryptedBytes = await response.arrayBuffer();
+    const blob = await decryptVideoBlob(
+      encryptedBytes,
+      sub.encryptionIvHex,
+      sub.wrappedKeyBase64,
+      sub.clipMimeType || "video/webm"
+    );
+
+    if (decryptedVideoUrl) {
+      URL.revokeObjectURL(decryptedVideoUrl);
+    }
+    const url = URL.createObjectURL(blob);
+    setDecryptedBlob(blob);
+    setDecryptedVideoUrl(url);
+    return { blob, url };
+  };
+
   const handleDecryptPreview = async (sub: SubmissionRecord) => {
-    if (!sub.encryptedClipUrl || !sub.wrappedKeyBase64 || isDecrypting) return;
+    if (
+      sub.status !== "settled_privately" ||
+      !sub.encryptedClipUrl ||
+      !sub.wrappedKeyBase64 ||
+      isDecrypting ||
+      isDownloadingDecrypted
+    ) {
+      return;
+    }
+
+    if (inspectedSub?.id === sub.id && decryptedVideoUrl) {
+      const player = videoPlayerRef.current;
+      if (player) {
+        if (player.ended) {
+          player.currentTime = 0;
+        }
+        void player.play().catch(() => {});
+      }
+      return;
+    }
 
     setIsDecrypting(true);
     setDecryptError(null);
     try {
-      const response = await fetch(sub.encryptedClipUrl);
-      if (!response.ok) {
-        throw new Error(
-          `Failed to download encrypted payload (HTTP ${response.status}).`
-        );
-      }
-      const encryptedBytes = await response.arrayBuffer();
-      const decryptedBlob = await decryptVideoBlob(
-        encryptedBytes,
-        sub.encryptionIvHex,
-        sub.wrappedKeyBase64,
-        sub.clipMimeType || "video/webm"
-      );
-      if (decryptedVideoUrl) {
-        URL.revokeObjectURL(decryptedVideoUrl);
-      }
-      const nextUrl = URL.createObjectURL(decryptedBlob);
-      setDecryptedVideoUrl(nextUrl);
+      await ensureDecryptedClip(sub);
     } catch (err) {
       setDecryptError(
         err instanceof Error
@@ -218,6 +456,163 @@ export default function LabsPage() {
       );
     } finally {
       setIsDecrypting(false);
+    }
+  };
+
+  const handleDownloadDecryptedVideo = async (sub: SubmissionRecord) => {
+    if (
+      sub.status !== "settled_privately" ||
+      !sub.encryptedClipUrl ||
+      !sub.wrappedKeyBase64 ||
+      isDecrypting ||
+      isDownloadingDecrypted
+    ) {
+      return;
+    }
+
+    setIsDownloadingDecrypted(true);
+    setDecryptError(null);
+    try {
+      const { blob, url } = await ensureDecryptedClip(sub);
+      const ext = getVideoExtension(sub.clipMimeType || blob.type);
+      triggerBrowserDownload(url, `egoshield-${sub.id}.${ext}`);
+    } catch (err) {
+      setDecryptError(
+        err instanceof Error
+          ? err.message
+          : "Failed to decrypt clip for download."
+      );
+    } finally {
+      setIsDownloadingDecrypted(false);
+    }
+  };
+
+  const handleExportManifest = (sub: SubmissionRecord) => {
+    if (sub.status !== "settled_privately") return;
+
+    const manifest = {
+      schema: "egoshield.robotics-dataset-item.v1" as const,
+      exportedAt: new Date().toISOString(),
+      submissionId: sub.id,
+      taskId: sub.taskId,
+      taskTitle: sub.taskTitle,
+      labAlias: sub.labAlias,
+      durationSec: sub.durationSec,
+      clipMimeType: sub.clipMimeType || "video/webm",
+      contentCommitmentSha256: sub.contentCommitmentSha256,
+      settlementReceiptId: sub.settlementReceiptId ?? null,
+      aiVerification: sub.aiVerification ?? null,
+      qa: sub.qa,
+      privacyAttestation: {
+        faceRedacted: Boolean(sub.privacyChecklist.faceRedactionEnabled),
+        audioStripped: Boolean(sub.privacyChecklist.audioStripped),
+        exifRemoved: Boolean(sub.privacyChecklist.exifMetadataRemoved),
+        zeroContributorIpStored: Boolean(
+          sub.nymRouting?.zeroIpStored ||
+            sub.nymRouting?.sphinxEchoVerified ||
+            sub.privacyChecklist.nymMixnetRouted
+        ),
+        anomaPayShieldedSettlement: sub.status === "settled_privately",
+      },
+      nymRouting: sub.nymRouting ?? null,
+    };
+
+    const jsonBlob = new Blob([JSON.stringify(manifest, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(jsonBlob);
+    triggerBrowserDownload(url, `egoshield-${sub.id}-manifest.json`);
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
+    setManifestExportedId(sub.id);
+  };
+
+  const handleApproveAndPay = async (sub: SubmissionRecord) => {
+    if (sub.status !== "pending_payout" || isApproving) return;
+
+    setIsApproving(true);
+    setApproveError(null);
+
+    try {
+      const response = await fetch("/api/labs/approve-clip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ submissionId: sub.id }),
+      });
+
+      let payload: ApproveClipResponse = {};
+      try {
+        payload = (await response.json()) as ApproveClipResponse;
+      } catch {
+        payload = {};
+      }
+
+      if (!response.ok || !payload.ok) {
+        throw new Error(
+          payload.error ||
+            `Escrow settlement failed with status HTTP ${response.status}.`
+        );
+      }
+
+      const receipt = payload.receipt;
+      const updatedSub: SubmissionRecord = {
+        ...sub,
+        ...(payload.submission ?? {}),
+        status: "settled_privately",
+        settlementReceiptId:
+          payload.submission?.settlementReceiptId ??
+          receipt?.id ??
+          sub.settlementReceiptId,
+        labApprovedAt:
+          payload.submission?.labApprovedAt ??
+          receipt?.settledAt ??
+          new Date().toISOString(),
+        encryptedClipUrl:
+          payload.submission?.encryptedClipUrl ?? sub.encryptedClipUrl,
+        wrappedKeyBase64:
+          payload.submission?.wrappedKeyBase64 ?? sub.wrappedKeyBase64,
+        aiVerification:
+          payload.submission?.aiVerification ?? sub.aiVerification,
+        nymRouting: payload.submission?.nymRouting ?? sub.nymRouting,
+      };
+
+      const explorerUrl =
+        payload.explorerUrl ||
+        (receipt?.txHash
+          ? `https://testnet.bscscan.com/tx/${receipt.txHash}`
+          : undefined);
+
+      if (receipt) {
+        const updatedReceipts = addReceipt(receipt);
+        setReceipts(updatedReceipts);
+        markSubmissionsSettled([updatedSub.id], receipt);
+      }
+
+      if (receipt || explorerUrl) {
+        setSettlementBySubId((prev) => ({
+          ...prev,
+          [updatedSub.id]: {
+            receipt,
+            explorerUrl,
+          },
+        }));
+      }
+
+      setSubmissions((prev) =>
+        prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
+      );
+      setInspectedSub((prev) =>
+        prev && prev.id === updatedSub.id ? updatedSub : prev
+      );
+    } catch (err) {
+      setApproveError(
+        err instanceof Error
+          ? err.message
+          : "Failed to settle payout on EgoShieldPool."
+      );
+    } finally {
+      setIsApproving(false);
     }
   };
 
@@ -270,6 +665,7 @@ export default function LabsPage() {
 
       setStorageMode(nextMode);
       setCreatedTask(saved);
+      setTasks((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
       setTitle("");
       setDescription("");
     } catch (err) {
@@ -301,156 +697,84 @@ export default function LabsPage() {
             ← Return to EgoShield Home
           </Link>
         </div>
-        <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
-          Robotics Lab Bounty Portal
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm text-zinc-400">
-          Post pseudonymous POV data bounties anchored on{" "}
-          <code className="font-mono text-amber-300">EgoShieldPool</code>{" "}
-          without leaking your robotics R&amp;D roadmap to competitors. Inspect
-          incoming Nym Mixnet Sphinx proofs, SHA-256 commitments, and
-          AES-256-GCM encrypted clip payloads.
-        </p>
-      </div>
 
-      {/* Create Confidential Bounty Form */}
-      <section className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:mt-8 sm:p-6">
-        <div className="flex items-center gap-3 border-b border-zinc-800 pb-4">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-            <PlusCircle className="h-5 w-5" />
-          </div>
+        <div className="mt-3 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-zinc-100">
-              Post a Confidential POV Bounty
-            </h2>
-            <p className="text-xs text-zinc-400">
-              New bounties publish immediately to the contributor marketplace
-              with a real on-chain escrow commitment on BSC Testnet.
+            <h1 className="text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">
+              Robotics Lab Bounty &amp; Fair-Exchange Console
+            </h1>
+            <p className="mt-2 max-w-2xl text-sm text-zinc-400">
+              Monitor live on-chain escrow budgets on{" "}
+              <code className="font-mono text-amber-300">EgoShieldPool</code>,
+              verify incoming Gemini AI &amp; Nym Zero-IP proofs, and release
+              shielded payouts to unlock AES-256-GCM redacted robotics datasets.
             </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void refreshConsoleData()}
+              disabled={isRefreshing}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2 font-mono text-xs font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+              <span>Refresh Console</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCreateFormOpen((prev) => !prev)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+            >
+              <PlusCircle className="h-4 w-4 shrink-0" />
+              <span>
+                {createFormOpen ? "Hide Bounty Form" : "Create New Bounty"}
+              </span>
+              {createFormOpen ? (
+                <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              )}
+            </button>
           </div>
         </div>
+      </div>
 
-        <form onSubmit={handleCreateBounty} className="mt-5 space-y-5 sm:mt-6">
-          <div className="grid gap-4 sm:gap-5 md:grid-cols-2">
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Task Title
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Unloading Dishwasher & Stacking Ceramic Plates"
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              />
-            </div>
-
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Confidential Lab Alias
-              </label>
-              <input
-                type="text"
-                value={labAlias}
-                onChange={(e) => setLabAlias(e.target.value)}
-                placeholder="e.g., Confidential Lab #09"
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Category
-              </label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as TaskCategory)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              >
-                {CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Rate ($ USD / min)
-              </label>
-              <input
-                type="number"
-                step="0.25"
-                min="0.50"
-                value={ratePerMinUsd}
-                onChange={(e) => setRatePerMinUsd(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              />
-            </div>
-
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Target Minutes
-              </label>
-              <input
-                type="number"
-                min="5"
-                step="5"
-                value={targetMinutes}
-                onChange={(e) => setTargetMinutes(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              />
-            </div>
-
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Privacy Stack
-              </label>
-              <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 font-mono text-xs text-emerald-300">
-                <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span>Nym + AnomaPay (Always On)</span>
+      {/* Compact Collapsible Create Confidential Bounty Panel */}
+      {(createFormOpen || createdTask) && (
+        <section className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:p-6">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                <PlusCircle className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-zinc-100 sm:text-base">
+                  Post a Confidential POV Bounty
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Anchor a pseudonymous campaign and funded escrow commitment on
+                  BSC Testnet without revealing your R&amp;D roadmap.
+                </p>
               </div>
             </div>
+            {createFormOpen && (
+              <button
+                type="button"
+                onClick={() => setCreateFormOpen(false)}
+                className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100"
+                aria-label="Collapse create bounty form"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
 
-          <div className="grid gap-4 sm:gap-5 md:grid-cols-2">
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Manipulation Description
-              </label>
-              <textarea
-                rows={3}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe target objects, hand interactions, and edge cases needed for imitation learning..."
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              />
-            </div>
-
-            <div className="min-w-0">
-              <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
-                Framing Guidelines (one per line)
-              </label>
-              <textarea
-                rows={3}
-                value={framingGuidelinesText}
-                onChange={(e) => setFramingGuidelinesText(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-200 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
-              />
-            </div>
-          </div>
-
-          {formError && (
-            <p className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
-              {formError}
-            </p>
-          )}
-
-          {createdTask && (
-            <div className="flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300 sm:flex-row sm:items-center">
+          {createdTask && !createFormOpen && (
+            <div className="mt-4 flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300 sm:flex-row sm:items-center">
               <div className="flex min-w-0 items-start gap-2 sm:items-center">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 sm:mt-0" />
                 <span className="min-w-0 break-words">
@@ -461,7 +785,6 @@ export default function LabsPage() {
                   </code>
                 </span>
               </div>
-
               <div className="flex flex-wrap items-center gap-2.5">
                 {createdTask.escrowTxHash && (
                   <a
@@ -469,9 +792,8 @@ export default function LabsPage() {
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-mono text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
-                    title={createdTask.escrowTxHash}
                   >
-                    <span>BscScan On-Chain Escrow Tx</span>
+                    <span>Escrow Tx</span>
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" />
                   </a>
                 )}
@@ -485,29 +807,364 @@ export default function LabsPage() {
             </div>
           )}
 
-          <div className="flex items-center justify-end">
-            <button
-              type="submit"
-              disabled={isCreatingBounty}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+          {createFormOpen && (
+            <form
+              onSubmit={handleCreateBounty}
+              className="mt-5 space-y-5 border-t border-zinc-800 pt-5"
             >
-              {isCreatingBounty ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Publishing Confidential Bounty...</span>
-                </>
-              ) : (
-                <>
-                  <Lock className="h-4 w-4 shrink-0" />
-                  <span>Fund Escrow &amp; Publish Confidential Bounty</span>
-                </>
+              <div className="grid gap-4 sm:gap-5 md:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Task Title
+                  </label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="e.g., Unloading Dishwasher & Stacking Ceramic Plates"
+                    className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Confidential Lab Alias
+                  </label>
+                  <input
+                    type="text"
+                    value={labAlias}
+                    onChange={(e) => setLabAlias(e.target.value)}
+                    placeholder="e.g., Confidential Lab #09"
+                    className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Category
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) =>
+                      setCategory(e.target.value as TaskCategory)
+                    }
+                    className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
+                  >
+                    {CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Rate ($ USD / min)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.50"
+                    value={ratePerMinUsd}
+                    onChange={(e) => setRatePerMinUsd(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Target Minutes
+                  </label>
+                  <input
+                    type="number"
+                    min="5"
+                    step="5"
+                    value={targetMinutes}
+                    onChange={(e) => setTargetMinutes(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-100 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Privacy Stack
+                  </label>
+                  <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 font-mono text-xs text-emerald-300">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>Nym + AnomaPay (Always On)</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:gap-5 md:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Manipulation Description
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Describe target objects, hand interactions, and edge cases needed for imitation learning..."
+                    className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block font-mono text-xs uppercase tracking-wider text-zinc-400">
+                    Framing Guidelines (one per line)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={framingGuidelinesText}
+                    onChange={(e) => setFramingGuidelinesText(e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-mono text-base text-zinc-200 focus:border-emerald-500/50 focus:outline-none sm:text-sm"
+                  />
+                </div>
+              </div>
+
+              {formError && (
+                <p className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+                  {formError}
+                </p>
               )}
-            </button>
+
+              {createdTask && (
+                <div className="flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300 sm:flex-row sm:items-center">
+                  <div className="flex min-w-0 items-start gap-2 sm:items-center">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 sm:mt-0" />
+                    <span className="min-w-0 break-words">
+                      Published <strong>{createdTask.title}</strong> with escrow
+                      commitment{" "}
+                      <code className="font-mono">
+                        {createdTask.escrowCommitment.slice(0, 14)}...
+                      </code>
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {createdTask.escrowTxHash && (
+                      <a
+                        href={`https://testnet.bscscan.com/tx/${createdTask.escrowTxHash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-mono text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                        title={createdTask.escrowTxHash}
+                      >
+                        <span>BscScan On-Chain Escrow Tx</span>
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      </a>
+                    )}
+                    <Link
+                      href="/tasks"
+                      className="shrink-0 font-semibold underline hover:text-emerald-200"
+                    >
+                      View in Marketplace →
+                    </Link>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end">
+                <button
+                  type="submit"
+                  disabled={isCreatingBounty}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                >
+                  {isCreatingBounty ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Publishing Confidential Bounty...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4 shrink-0" />
+                      <span>Fund Escrow &amp; Publish Confidential Bounty</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* Active Confidential Campaigns & Escrow Budgets */}
+      <section className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:mt-8 sm:p-6">
+        <div className="flex flex-col justify-between gap-4 border-b border-zinc-800 pb-4 lg:flex-row lg:items-center">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+              <Wallet className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-lg font-semibold text-zinc-100">
+                Active Confidential Campaigns &amp; Escrow Budgets
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Live escrow accounting derived strictly from funded on-chain
+                commitments and real contributor clips.
+              </p>
+            </div>
           </div>
-        </form>
+
+          {/* Executive Portfolio Summary Pills */}
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-1.5 font-mono text-[11px]">
+              <span className="text-zinc-500">Funded </span>
+              <span className="font-semibold text-zinc-100">
+                ${portfolioTotals.totalFundedUsd.toFixed(2)}
+              </span>
+            </div>
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 font-mono text-[11px]">
+              <span className="text-emerald-300/80">Paid </span>
+              <span className="font-semibold text-emerald-300">
+                ${portfolioTotals.totalPaidUsd.toFixed(2)}
+              </span>
+            </div>
+            <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-1.5 font-mono text-[11px]">
+              <span className="text-amber-200/80">Pending </span>
+              <span className="font-semibold text-amber-200">
+                ${portfolioTotals.totalPendingUsd.toFixed(2)}
+              </span>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-1.5 font-mono text-[11px]">
+              <span className="text-zinc-500">Remaining </span>
+              <span className="font-semibold text-cyan-200">
+                ${portfolioTotals.totalRemainingUsd.toFixed(2)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {campaignEscrowMetrics.length === 0 ? (
+          <div className="py-10 text-center text-sm text-zinc-400">
+            No active confidential campaigns found. Create a bounty above to
+            fund an escrow pool.
+          </div>
+        ) : (
+          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+            {campaignEscrowMetrics.map(
+              ({
+                task,
+                fundedUsd,
+                paidUsd,
+                pendingUsd,
+                remainingUsd,
+                paidPct,
+                unlockedCount,
+                pendingCount,
+              }) => (
+                <article
+                  key={task.id}
+                  className="flex min-w-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950/75 p-4 transition hover:border-emerald-500/35"
+                >
+                  <div className="min-w-0">
+                    {/* Top row: Category + Rate */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10px] font-medium text-zinc-300">
+                        {task.category}
+                      </span>
+                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+                        ${task.ratePerMinUsd.toFixed(2)}/min
+                      </span>
+                    </div>
+
+                    {/* Title + Lab Alias + Escrow Tx Link */}
+                    <h3 className="mt-3 text-base font-semibold leading-snug text-zinc-100">
+                      {task.title}
+                    </h3>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-mono text-[11px] text-zinc-400">
+                        {task.labAlias} · {task.targetMinutes}m target
+                      </p>
+                      {task.escrowTxHash ? (
+                        <a
+                          href={`https://testnet.bscscan.com/tx/${task.escrowTxHash}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Verify escrow tx ${task.escrowTxHash}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                        >
+                          <span>Escrow Tx ↗</span>
+                        </a>
+                      ) : (
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          Commitment {task.escrowCommitment.slice(0, 10)}…
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Real-Number Financial Breakdown */}
+                    <dl className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3 font-mono text-xs">
+                      <div className="min-w-0">
+                        <dt className="text-[10px] uppercase tracking-wider text-zinc-500">
+                          Funded Escrow Budget
+                        </dt>
+                        <dd className="mt-0.5 text-sm font-semibold text-zinc-100">
+                          ${fundedUsd.toFixed(2)}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-[10px] uppercase tracking-wider text-zinc-500">
+                          Paid / Unlocked
+                        </dt>
+                        <dd className="mt-0.5 text-sm font-semibold text-emerald-300">
+                          ${paidUsd.toFixed(2)}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-[10px] uppercase tracking-wider text-zinc-500">
+                          Pending Review
+                        </dt>
+                        <dd className="mt-0.5 text-sm font-semibold text-amber-300">
+                          ${pendingUsd.toFixed(2)}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-[10px] uppercase tracking-wider text-zinc-500">
+                          Remaining Escrow
+                        </dt>
+                        <dd className="mt-0.5 text-sm font-semibold text-cyan-200">
+                          ${remainingUsd.toFixed(2)}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Emerald Escrow Utilization Bar + Clip Counts */}
+                  <div className="mt-4 border-t border-zinc-800/80 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                      <span className="text-zinc-400">
+                        {formatPercent(paidPct)} disbursed
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-emerald-300">
+                          {unlockedCount} unlocked
+                        </span>
+                        <span className="text-zinc-600">·</span>
+                        <span className="text-amber-300">
+                          {pendingCount} pending
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-all duration-300"
+                        style={{ width: `${paidPct}%` }}
+                      />
+                    </div>
+                  </div>
+                </article>
+              )
+            )}
+          </div>
+        )}
       </section>
 
-      {/* Incoming Encrypted Clips Table & Mobile Cards */}
+      {/* Incoming Encrypted Clips Table & Mobile Cards (Pay-to-Unlock Fair Exchange Gate) */}
       <section className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:mt-8 sm:p-6">
         <div className="flex flex-col justify-between gap-3 border-b border-zinc-800 pb-4 sm:flex-row sm:items-center">
           <div className="flex items-center gap-3">
@@ -516,11 +1173,12 @@ export default function LabsPage() {
             </div>
             <div className="min-w-0">
               <h2 className="text-lg font-semibold text-zinc-100">
-                Incoming Encrypted Clips
+                Incoming Encrypted Clips · Fair-Exchange Queue
               </h2>
               <p className="text-xs text-zinc-400">
-                All contributor payloads arrive redacted, Nym Sphinx routed,
-                AI-verified, and AES-256-GCM sealed.
+                Inspect Gemini AI chore proofs and Nym Zero-IP attestations
+                before releasing shielded escrow payouts to unlock AES-256-GCM
+                decryption keys.
               </p>
             </div>
           </div>
@@ -540,19 +1198,19 @@ export default function LabsPage() {
 
             <button
               type="button"
-              onClick={() => void refreshClips()}
-              disabled={isRefreshingClips}
+              onClick={() => void refreshConsoleData()}
+              disabled={isRefreshing}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
             >
               <RefreshCw
-                className={`h-3.5 w-3.5 ${isRefreshingClips ? "animate-spin" : ""}`}
+                className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
               />
               <span>Refresh Clips</span>
             </button>
 
-            <span className="font-mono text-xs text-zinc-500">
-              {submissions.length} encrypted clip
-              {submissions.length === 1 ? "" : "s"}
+            <span className="font-mono text-xs text-zinc-400">
+              {portfolioTotals.totalUnlockedClips} unlocked ·{" "}
+              {portfolioTotals.totalPendingClips} locked
             </span>
           </div>
         </div>
@@ -574,225 +1232,245 @@ export default function LabsPage() {
           <>
             {/* Mobile Card List (avoids horizontal scrolling on phones/tablets) */}
             <div className="mt-4 space-y-3 lg:hidden">
-              {submissions.map((sub) => (
-                <article
-                  key={sub.id}
-                  className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold leading-snug text-zinc-100">
-                        {sub.taskTitle}
-                      </h3>
-                      <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                        {sub.labAlias} · {sub.durationSec}s
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                        sub.qa.passed
-                          ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/25"
-                          : "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
-                      }`}
-                    >
-                      Motion {sub.qa.motionScore}/100
-                    </span>
-                  </div>
-
-                  {/* AI Verification + Nym Mixnet Proof Pills */}
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    {sub.aiVerification ? (
+              {submissions.map((sub) => {
+                const isSettled = sub.status === "settled_privately";
+                return (
+                  <article
+                    key={sub.id}
+                    className={`min-w-0 rounded-xl border p-4 ${
+                      isSettled
+                        ? "border-emerald-500/25 bg-zinc-950/75"
+                        : "border-amber-500/25 bg-zinc-950/75"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold leading-snug text-zinc-100">
+                          {sub.taskTitle}
+                        </h3>
+                        <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                          {sub.labAlias} · {sub.durationSec}s · $
+                          {sub.payoutUsd.toFixed(2)}
+                        </p>
+                      </div>
                       <span
-                        title={`${sub.aiVerification.detectedAction} — ${sub.aiVerification.reason}`}
-                        className={`inline-flex max-w-full items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[11px] font-medium ${
-                          sub.aiVerification.verified
-                            ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/30"
-                            : "bg-red-500/10 text-red-300 ring-1 ring-red-500/30"
+                        className={`shrink-0 inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                          sub.qa.passed
+                            ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/25"
+                            : "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
                         }`}
                       >
-                        {sub.aiVerification.verified ? (
-                          <CheckCircle2 className="h-3 w-3 shrink-0" />
-                        ) : (
-                          <XCircle className="h-3 w-3 shrink-0" />
-                        )}
-                        <span className="truncate">
-                          {sub.aiVerification.verified
-                            ? `Verified ${sub.aiVerification.confidence}% · ${truncateAction(
-                                sub.aiVerification.detectedAction,
-                                24
-                              )}`
-                            : `Rejected (${sub.aiVerification.confidence}%)`}
+                        Motion {sub.qa.motionScore}/100
+                      </span>
+                    </div>
+
+                    {/* Fair-Exchange Status Badge */}
+                    <div className="mt-2.5">
+                      {renderFairExchangeBadge(sub)}
+                    </div>
+
+                    {/* AI Verification + Nym Mixnet Proof Pills */}
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {sub.aiVerification ? (
+                        <span
+                          title={`${sub.aiVerification.detectedAction} — ${sub.aiVerification.reason}`}
+                          className={`inline-flex max-w-full items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[11px] font-medium ${
+                            sub.aiVerification.verified
+                              ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/30"
+                              : "bg-red-500/10 text-red-300 ring-1 ring-red-500/30"
+                          }`}
+                        >
+                          {sub.aiVerification.verified ? (
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <XCircle className="h-3 w-3 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {sub.aiVerification.verified
+                              ? `Verified ${sub.aiVerification.confidence}% · ${truncateAction(
+                                  sub.aiVerification.detectedAction,
+                                  24
+                                )}`
+                              : `Rejected (${sub.aiVerification.confidence}%)`}
+                          </span>
                         </span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center rounded-full bg-zinc-800/80 px-2.5 py-1 font-mono text-[10px] text-zinc-400">
-                        Not AI Verified
-                      </span>
-                    )}
-
-                    {renderNymProofBadge(sub)}
-                  </div>
-
-                  {/* Privacy Tags & Truncated SHA-256 Commitment */}
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
-                    <div className="flex flex-wrap gap-1.5">
-                      {sub.privacyChecklist.faceRedactionEnabled && (
-                        <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                          Face Blur
+                      ) : (
+                        <span className="inline-flex items-center rounded-full bg-zinc-800/80 px-2.5 py-1 font-mono text-[10px] text-zinc-400">
+                          Not AI Verified
                         </span>
                       )}
-                      {sub.privacyChecklist.audioStripped && (
-                        <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                          Muted
+
+                      {renderNymProofBadge(sub)}
+                    </div>
+
+                    {/* Privacy Tags & Truncated SHA-256 Commitment */}
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {sub.privacyChecklist.faceRedactionEnabled && (
+                          <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                            Face Blur
+                          </span>
+                        )}
+                        {sub.privacyChecklist.audioStripped && (
+                          <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                            Muted
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-[11px] text-zinc-400">
+                        SHA-256:{" "}
+                        <span className="text-zinc-200">
+                          {sub.contentCommitmentSha256.slice(0, 12)}...
                         </span>
+                      </span>
+                    </div>
+
+                    {/* Touch-friendly Fair-Exchange Action */}
+                    <div className="mt-3.5 flex flex-col gap-2 sm:flex-row">
+                      {isSettled ? (
+                        <button
+                          type="button"
+                          onClick={() => openInspector(sub)}
+                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 font-mono text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                        >
+                          <Unlock className="h-4 w-4 shrink-0" />
+                          <span>Decrypt &amp; Export</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openInspector(sub)}
+                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 py-2 font-mono text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                        >
+                          <Lock className="h-4 w-4 shrink-0" />
+                          <span>Inspect &amp; Unlock</span>
+                        </button>
                       )}
                     </div>
-                    <span className="font-mono text-[11px] text-zinc-400">
-                      SHA-256:{" "}
-                      <span className="text-zinc-200">
-                        {sub.contentCommitmentSha256.slice(0, 12)}...
-                      </span>
-                    </span>
-                  </div>
-
-                  {/* Touch-friendly Actions */}
-                  <div className="mt-3.5 flex flex-col gap-2 sm:flex-row">
-                    {sub.encryptedClipUrl && (
-                      <a
-                        href={sub.encryptedClipUrl}
-                        download={`${sub.id}.enc`}
-                        className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 font-mono text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20"
-                        title="Download raw AES-256-GCM .enc ciphertext"
-                      >
-                        <Download className="h-4 w-4 shrink-0" />
-                        <span>Download .enc</span>
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openInspector(sub)}
-                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 font-mono text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
-                    >
-                      <Eye className="h-4 w-4 shrink-0" />
-                      <span>Inspect &amp; Decrypt</span>
-                    </button>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
 
             {/* Desktop Table */}
             <div className="mt-4 hidden overflow-x-auto lg:block">
-              <table className="w-full min-w-[1040px] text-left text-xs">
+              <table className="w-full min-w-[1120px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-zinc-800 font-mono text-[11px] uppercase tracking-wider text-zinc-500">
                     <th className="py-3 pr-4">Task / Lab</th>
-                    <th className="py-3 pr-4">SHA-256 Commitment</th>
+                    <th className="py-3 pr-4">Fair-Exchange Status</th>
                     <th className="py-3 pr-4">AI Verification</th>
                     <th className="py-3 pr-4">Nym Mixnet Proof</th>
-                    <th className="py-3 pr-4">AES-256-GCM Key</th>
+                    <th className="py-3 pr-4">SHA-256 Commitment</th>
                     <th className="py-3 pr-4">QA &amp; Redaction</th>
-                    <th className="py-3 text-right">Payload</th>
+                    <th className="py-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/80">
-                  {submissions.map((sub) => (
-                    <tr key={sub.id} className="hover:bg-zinc-950/50">
-                      <td className="py-3.5 pr-4">
-                        <p className="font-medium text-zinc-100">
-                          {sub.taskTitle}
-                        </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                          {sub.labAlias} · {sub.durationSec}s
-                        </p>
-                      </td>
-                      <td className="py-3.5 pr-4 font-mono text-zinc-300">
-                        {sub.contentCommitmentSha256.slice(0, 14)}...
-                      </td>
-                      <td className="py-3.5 pr-4">
-                        {sub.aiVerification ? (
-                          <span
-                            title={`${sub.aiVerification.detectedAction} — ${sub.aiVerification.reason}`}
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                              sub.aiVerification.verified
-                                ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/30"
-                                : "bg-red-500/10 text-red-300 ring-1 ring-red-500/30"
-                            }`}
-                          >
-                            {sub.aiVerification.verified ? (
-                              <CheckCircle2 className="h-3 w-3 shrink-0" />
-                            ) : (
-                              <XCircle className="h-3 w-3 shrink-0" />
-                            )}
-                            <span>
-                              {sub.aiVerification.verified
-                                ? `Verified ${sub.aiVerification.confidence}% · ${truncateAction(
-                                    sub.aiVerification.detectedAction,
-                                    20
-                                  )}`
-                                : `Rejected (${sub.aiVerification.confidence}%)`}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded-full bg-zinc-800/80 px-2.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                            Not AI Verified
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3.5 pr-4">
-                        {renderNymProofBadge(sub)}
-                      </td>
-                      <td className="py-3.5 pr-4 font-mono text-amber-300/90">
-                        {sub.encryptionKeyFingerprint}
-                      </td>
-                      <td className="py-3.5 pr-4">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
-                              sub.qa.passed
-                                ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/25"
-                                : "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
-                            }`}
-                          >
-                            {sub.qa.motionScore}/100
-                          </span>
-                          {sub.privacyChecklist.faceRedactionEnabled && (
-                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                              Face Blur
-                            </span>
-                          )}
-                          {sub.privacyChecklist.audioStripped && (
-                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                              Muted
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3.5 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {sub.encryptedClipUrl && (
-                            <a
-                              href={sub.encryptedClipUrl}
-                              download={`${sub.id}.enc`}
-                              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[11px] text-amber-200 transition hover:bg-amber-500/20"
-                              title="Download raw AES-256-GCM .enc ciphertext"
+                  {submissions.map((sub) => {
+                    const isSettled = sub.status === "settled_privately";
+                    return (
+                      <tr key={sub.id} className="hover:bg-zinc-950/50">
+                        <td className="py-3.5 pr-4">
+                          <p className="font-medium text-zinc-100">
+                            {sub.taskTitle}
+                          </p>
+                          <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                            {sub.labAlias} · {sub.durationSec}s · $
+                            {sub.payoutUsd.toFixed(2)}
+                          </p>
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          {renderFairExchangeBadge(sub)}
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          {sub.aiVerification ? (
+                            <span
+                              title={`${sub.aiVerification.detectedAction} — ${sub.aiVerification.reason}`}
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                                sub.aiVerification.verified
+                                  ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/30"
+                                  : "bg-red-500/10 text-red-300 ring-1 ring-red-500/30"
+                              }`}
                             >
-                              <Download className="h-3.5 w-3.5" />
-                              <span>.enc</span>
-                            </a>
+                              {sub.aiVerification.verified ? (
+                                <CheckCircle2 className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <XCircle className="h-3 w-3 shrink-0" />
+                              )}
+                              <span>
+                                {sub.aiVerification.verified
+                                  ? `Verified ${sub.aiVerification.confidence}% · ${truncateAction(
+                                      sub.aiVerification.detectedAction,
+                                      20
+                                    )}`
+                                  : `Rejected (${sub.aiVerification.confidence}%)`}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-zinc-800/80 px-2.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                              Not AI Verified
+                            </span>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => openInspector(sub)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>Inspect</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          {renderNymProofBadge(sub)}
+                        </td>
+                        <td className="py-3.5 pr-4 font-mono text-zinc-300">
+                          <div>{sub.contentCommitmentSha256.slice(0, 14)}...</div>
+                          <div className="mt-0.5 text-[10px] text-zinc-500">
+                            {isSettled
+                              ? `Key ${sub.encryptionKeyFingerprint}`
+                              : "AES Key Escrowed"}
+                          </div>
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
+                                sub.qa.passed
+                                  ? "bg-emerald-500/10 text-emerald-300 ring-1 ring-emerald-500/25"
+                                  : "bg-amber-500/10 text-amber-300 ring-1 ring-amber-500/25"
+                              }`}
+                            >
+                              {sub.qa.motionScore}/100
+                            </span>
+                            {sub.privacyChecklist.faceRedactionEnabled && (
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                                Face Blur
+                              </span>
+                            )}
+                            {sub.privacyChecklist.audioStripped && (
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                                Muted
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3.5 text-right">
+                          {isSettled ? (
+                            <button
+                              type="button"
+                              onClick={() => openInspector(sub)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 font-mono text-[11px] font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                            >
+                              <Unlock className="h-3.5 w-3.5 shrink-0" />
+                              <span>Decrypt &amp; Export</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openInspector(sub)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 font-mono text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                            >
+                              <Lock className="h-3.5 w-3.5 shrink-0" />
+                              <span>Inspect &amp; Unlock</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -800,7 +1478,7 @@ export default function LabsPage() {
         )}
       </section>
 
-      {/* Encrypted Payload Metadata & Decryption Modal (Bottom-sheet on mobile) */}
+      {/* Encrypted Payload Inspector & Pay-to-Unlock Fair Exchange Modal (Bottom-sheet on mobile) */}
       {inspectedSub && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
@@ -810,13 +1488,21 @@ export default function LabsPage() {
           <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-zinc-800 bg-zinc-950 p-4 shadow-2xl sm:rounded-2xl sm:p-6">
             <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-4">
               <div className="min-w-0">
-                <div className="inline-flex items-center gap-1.5 font-mono text-xs text-emerald-400">
-                  <ShieldCheck className="h-4 w-4 shrink-0" />
-                  <span>Encrypted Payload &amp; Lab Decryption</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs text-emerald-400">
+                    <ShieldCheck className="h-4 w-4 shrink-0" />
+                    <span>Fair-Exchange Inspector &amp; Dataset Export</span>
+                  </span>
+                  {renderFairExchangeBadge(inspectedSub)}
                 </div>
-                <h3 className="mt-1 text-base font-semibold text-zinc-100 sm:text-lg">
+                <h3 className="mt-1.5 text-base font-semibold text-zinc-100 sm:text-lg">
                   {inspectedSub.taskTitle}
                 </h3>
+                <p className="mt-0.5 font-mono text-[11px] text-zinc-400">
+                  {inspectedSub.labAlias} · {inspectedSub.durationSec}s · Escrow
+                  Payout ${inspectedSub.payoutUsd.toFixed(2)} (
+                  {inspectedSub.payoutBnbEstimate.toFixed(5)} tBNB)
+                </p>
               </div>
               <button
                 type="button"
@@ -937,7 +1623,10 @@ export default function LabsPage() {
                       <dt className="text-[11px] text-zinc-500">
                         Mixnet Client Address
                       </dt>
-                      <dd className="mt-0.5 truncate text-zinc-300" title={inspectedSub.nymRouting.mixnetAddress}>
+                      <dd
+                        className="mt-0.5 truncate text-zinc-300"
+                        title={inspectedSub.nymRouting.mixnetAddress}
+                      >
                         {inspectedSub.nymRouting.mixnetAddress}
                       </dd>
                     </div>
@@ -946,6 +1635,7 @@ export default function LabsPage() {
               </dl>
             </div>
 
+            {/* Cryptographic Commitment & QA Metadata */}
             <dl className="mt-4 space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 font-mono text-xs">
               <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-4">
                 <dt className="shrink-0 text-zinc-500">Submission ID</dt>
@@ -954,11 +1644,29 @@ export default function LabsPage() {
                 </dd>
               </div>
               <div className="flex flex-wrap justify-between gap-2 sm:gap-4">
-                <dt className="shrink-0 text-zinc-500">Status</dt>
-                <dd className="min-w-0 break-all text-emerald-400">
-                  {inspectedSub.status}
+                <dt className="shrink-0 text-zinc-500">Fair-Exchange Status</dt>
+                <dd
+                  className={`min-w-0 break-all font-semibold ${
+                    inspectedSub.status === "settled_privately"
+                      ? "text-emerald-400"
+                      : "text-amber-300"
+                  }`}
+                >
+                  {inspectedSub.status === "settled_privately"
+                    ? "settled_privately (Unlocked)"
+                    : "pending_payout (Escrow Locked)"}
                 </dd>
               </div>
+              {inspectedSub.settlementReceiptId && (
+                <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-4">
+                  <dt className="shrink-0 text-zinc-500">
+                    Settlement Receipt ID
+                  </dt>
+                  <dd className="min-w-0 break-all text-emerald-300 sm:text-right">
+                    {inspectedSub.settlementReceiptId}
+                  </dd>
+                </div>
+              )}
               <div className="flex flex-wrap justify-between gap-2 sm:gap-4">
                 <dt className="shrink-0 text-zinc-500">
                   Ciphertext Size / Raw Size
@@ -984,7 +1692,9 @@ export default function LabsPage() {
                 <div className="min-w-0">
                   <dt className="text-zinc-500">Key Fingerprint</dt>
                   <dd className="mt-1 min-w-0 break-all text-amber-300">
-                    {inspectedSub.encryptionKeyFingerprint}
+                    {inspectedSub.status === "settled_privately"
+                      ? inspectedSub.encryptionKeyFingerprint
+                      : `${inspectedSub.encryptionKeyFingerprint.slice(0, 6)}•••••••• (Locked)`}
                   </dd>
                 </div>
               </div>
@@ -998,89 +1708,250 @@ export default function LabsPage() {
               </div>
             </dl>
 
-            {/* Encrypted .enc Download & In-Browser Decryption Preview */}
-            {inspectedSub.encryptedClipUrl && (
-              <div className="mt-4 space-y-3 rounded-xl border border-amber-500/25 bg-amber-500/5 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="font-mono text-xs font-semibold uppercase tracking-wider text-amber-300">
-                      AES-256-GCM Encrypted Clip Payload
+            {/* Pay-to-Unlock Fair-Exchange Gate */}
+            {inspectedSub.status === "pending_payout" ? (
+              <div className="mt-4 space-y-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 sm:p-5">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-300">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="font-mono text-xs font-bold uppercase tracking-wider text-amber-200">
+                      Fair-Exchange Lock · Payment Required to Decrypt
                     </h4>
-                    <p className="mt-0.5 text-xs text-zinc-400">
-                      Download raw ciphertext bytes or unwrap the session key
-                      client-side to preview the face-redacted POV video.
+                    <p className="mt-1.5 text-xs leading-relaxed text-zinc-200">
+                      Decryption key is locked until payout settles on{" "}
+                      <code className="font-mono text-amber-300">
+                        EgoShieldPool
+                      </code>
+                      . Review the Gemini AI Chore Verification verdict,
+                      hand-motion score, and Nym Zero-IP proof above—then
+                      release{" "}
+                      <strong className="font-mono text-amber-200">
+                        ${inspectedSub.payoutUsd.toFixed(2)}
+                      </strong>{" "}
+                      from escrow to unlock the full redacted video.
                     </p>
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
-                  <a
-                    href={inspectedSub.encryptedClipUrl}
-                    download={`${inspectedSub.id}.enc`}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 font-mono text-xs font-semibold text-zinc-200 transition hover:border-amber-500/50 hover:text-amber-200 sm:w-auto"
-                  >
-                    <Download className="h-3.5 w-3.5 shrink-0" />
-                    <span>Download .enc Ciphertext</span>
-                  </a>
+                {approveError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/15 p-3 text-xs text-red-200">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-300" />
+                    <span className="min-w-0 break-words">{approveError}</span>
+                  </div>
+                )}
 
-                  <button
-                    type="button"
-                    disabled={isDecrypting || !inspectedSub.wrappedKeyBase64}
-                    onClick={() => void handleDecryptPreview(inspectedSub)}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
-                  >
-                    {isDecrypting ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Unwrapping &amp; Decrypting AES-256-GCM...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Unlock className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          {decryptedVideoUrl
-                            ? "Re-Decrypt Preview"
-                            : "Unwrap Key & Decrypt Preview"}
-                        </span>
-                      </>
+                <button
+                  type="button"
+                  disabled={isApproving}
+                  onClick={() => void handleApproveAndPay(inspectedSub)}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-zinc-950 shadow-lg shadow-emerald-950/40 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {isApproving ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Settling on EgoShieldPool...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="h-4 w-4 shrink-0" />
+                      <span>
+                        Approve &amp; Pay Contributor Privately ($
+                        {inspectedSub.payoutUsd.toFixed(2)})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-4">
+                {/* Green On-Chain Settlement Confirmation Banner */}
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4">
+                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                      <div className="min-w-0">
+                        <p className="font-mono text-xs font-semibold text-emerald-200">
+                          Shielded Payout Settled · Decryption Key Unlocked
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-emerald-300/80 break-all">
+                          {inspectedSettlementInfo?.receipt?.txHash
+                            ? `Tx ${inspectedSettlementInfo.receipt.txHash.slice(0, 14)}…${inspectedSettlementInfo.receipt.txHash.slice(-8)}`
+                            : inspectedSub.settlementReceiptId
+                              ? `Receipt ${inspectedSub.settlementReceiptId}`
+                              : "Verified on EgoShieldPool (BSC Testnet)"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {inspectedSettlementInfo?.explorerUrl && (
+                      <a
+                        href={inspectedSettlementInfo.explorerUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-3 py-1.5 font-mono text-[11px] font-semibold text-emerald-100 transition hover:bg-emerald-500/30"
+                      >
+                        <span>View Settlement Tx on BscScan ↗</span>
+                      </a>
                     )}
-                  </button>
+                  </div>
                 </div>
 
-                {!inspectedSub.wrappedKeyBase64 && (
-                  <p className="font-mono text-[11px] text-zinc-500">
-                    Session key was not wrapped for this legacy submission.
-                  </p>
-                )}
-
-                {decryptError && (
-                  <div className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-300">
-                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{decryptError}</span>
-                  </div>
-                )}
-
-                {decryptedVideoUrl && (
-                  <div className="space-y-2 pt-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-emerald-300">
-                      <span className="inline-flex items-center gap-1.5">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                        Decrypted In-Browser (Face-Redacted · Audio-Free)
-                      </span>
-                      <span className="text-zinc-500">
-                        {inspectedSub.clipMimeType || "video/webm"}
-                      </span>
-                    </div>
-                    <div className="overflow-hidden rounded-xl border border-emerald-500/30 bg-black">
-                      <video
-                        src={decryptedVideoUrl}
-                        controls
-                        playsInline
-                        className="aspect-video w-full"
-                      />
+                {/* Unlocked AES-256-GCM Decryption & Robotics Dataset Export */}
+                <div className="space-y-4 rounded-xl border border-emerald-500/30 bg-zinc-900/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                        <Unlock className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          AES-256-GCM Decryption &amp; Robotics Dataset Export
+                        </span>
+                      </h4>
+                      <p className="mt-0.5 text-xs text-zinc-400">
+                        Unwrap the contributor&apos;s session key in-browser,
+                        verify the clean face-redacted footage, and export
+                        VLA/LeRobot-ready training files.
+                      </p>
                     </div>
                   </div>
-                )}
+
+                  {/* Primary Action Grid */}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {/* 1. Unwrap Key & Play Decrypted Video */}
+                    <button
+                      type="button"
+                      disabled={
+                        isDecrypting ||
+                        isDownloadingDecrypted ||
+                        !inspectedSub.encryptedClipUrl ||
+                        !inspectedSub.wrappedKeyBase64
+                      }
+                      onClick={() => void handleDecryptPreview(inspectedSub)}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isDecrypting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                          <span>Decrypting AES-256-GCM...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-4 w-4 shrink-0" />
+                          <span>
+                            {decryptedVideoUrl
+                              ? "Replay Decrypted Video"
+                              : "Unwrap Key & Play Decrypted Video"}
+                          </span>
+                        </>
+                      )}
+                    </button>
+
+                    {/* 2. Download Decrypted Video (.webm / .mp4) */}
+                    <button
+                      type="button"
+                      disabled={
+                        isDecrypting ||
+                        isDownloadingDecrypted ||
+                        !inspectedSub.encryptedClipUrl ||
+                        !inspectedSub.wrappedKeyBase64
+                      }
+                      onClick={() =>
+                        void handleDownloadDecryptedVideo(inspectedSub)
+                      }
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 font-mono text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isDownloadingDecrypted ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                          <span>Preparing Clean Video...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="h-4 w-4 shrink-0" />
+                          <span>
+                            Download Decrypted Video (.
+                            {getVideoExtension(inspectedSub.clipMimeType)})
+                          </span>
+                        </>
+                      )}
+                    </button>
+
+                    {/* 3. Export Robotics Training Manifest (.json) */}
+                    <button
+                      type="button"
+                      onClick={() => handleExportManifest(inspectedSub)}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-2.5 font-mono text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+                    >
+                      <FileJson className="h-4 w-4 shrink-0" />
+                      <span>
+                        {manifestExportedId === inspectedSub.id
+                          ? "Manifest Exported (.json) ✓"
+                          : "Export Robotics Training Manifest (.json)"}
+                      </span>
+                    </button>
+
+                    {/* 4. Download Raw .enc Ciphertext */}
+                    {inspectedSub.encryptedClipUrl ? (
+                      <a
+                        href={inspectedSub.encryptedClipUrl}
+                        download={`${inspectedSub.id}.enc`}
+                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 font-mono text-xs font-semibold text-zinc-200 transition hover:border-amber-500/50 hover:text-amber-200"
+                      >
+                        <Download className="h-4 w-4 shrink-0" />
+                        <span>Download Raw .enc Ciphertext</span>
+                      </a>
+                    ) : (
+                      <div className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/60 px-4 py-2.5 font-mono text-[11px] text-zinc-500">
+                        Raw .enc URL unavailable
+                      </div>
+                    )}
+                  </div>
+
+                  {(!inspectedSub.encryptedClipUrl ||
+                    !inspectedSub.wrappedKeyBase64) && (
+                    <p className="font-mono text-[11px] text-zinc-500">
+                      {!inspectedSub.encryptedClipUrl
+                        ? "Encrypted clip blob URL is not attached to this record."
+                        : "Session key was not wrapped for this legacy submission."}
+                    </p>
+                  )}
+
+                  {decryptError && (
+                    <div className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-300">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span className="min-w-0 break-words">{decryptError}</span>
+                    </div>
+                  )}
+
+                  {decryptedVideoUrl && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-emerald-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Decrypted In-Browser (Face-Redacted · Audio-Free)
+                          </span>
+                        </span>
+                        <span className="text-zinc-500">
+                          {inspectedSub.clipMimeType || "video/webm"}
+                          {decryptedBlob
+                            ? ` · ${formatBytes(decryptedBlob.size)}`
+                            : ""}
+                        </span>
+                      </div>
+                      <div className="overflow-hidden rounded-xl border border-emerald-500/30 bg-black">
+                        <video
+                          ref={videoPlayerRef}
+                          src={decryptedVideoUrl}
+                          controls
+                          playsInline
+                          className="aspect-video w-full"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

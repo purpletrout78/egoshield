@@ -15,6 +15,7 @@ Record first-person (POV) household chores for robotics & VLA (Vision-Language-A
 | --- | --- |
 | **Network** | BNB Smart Chain Testnet (`Chain ID 97`) |
 | **Contract Address** | [`0xcf66f9f269f7489bc45046e620b71de8a7ee3de8`](https://testnet.bscscan.com/address/0xcf66f9f269f7489bc45046e620b71de8a7ee3de8) |
+| **Source Verification** | **Exact Match Verified** on [Sourcify (Chain 97)](https://repo.sourcify.dev/97/0xCf66F9f269F7489bc45046e620b71de8A7eE3De8) & forwarded to [BscScan Testnet](https://testnet.bscscan.com/address/0xCf66F9f269F7489bc45046e620b71de8A7eE3De8#code) |
 | **Deployment Tx** | [`0x058af3f98db4812162a95a98db1cada887c10486337121162f7fc57ce3eb51eb`](https://testnet.bscscan.com/tx/0x058af3f98db4812162a95a98db1cada887c10486337121162f7fc57ce3eb51eb) |
 | **Core On-Chain Functions** | `registerBountyCommitment(...)`, `settleShieldedBatch(...)`, `getPoolStats()`, `isNullifierUsed(...)` |
 

@@ -81,6 +81,8 @@ export interface SubmissionRecord {
   aiVerification?: AiVerificationResult;
   status: "pending_payout" | "settled_privately";
   settlementReceiptId?: string;
+  contributorPayAddress?: string;
+  labApprovedAt?: string;
   nymRouting?: NymRoutingProof;
 }
 
@@ -127,6 +129,7 @@ export interface SettlementReceipt {
   totalAmountUsd: number;
   totalAmountBnb: number;
   selectiveDisclosureProof: string; // JSON-serializable proof hash for tax/audit
+  approvedByLab?: boolean;
 }
 
 export interface WithdrawalRecord {
