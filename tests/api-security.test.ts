@@ -23,7 +23,11 @@ import {
   DuplicateWithdrawalReceiptError,
   readServerSubmissions,
   readServerWithdrawals,
+  readWithdrawalLock,
   recordServerWithdrawalAtomic,
+  releaseWithdrawalReservations,
+  reserveReceiptsForWithdrawal,
+  transitionWithdrawalLocks,
 } from "../src/lib/server-store";
 import type {
   SettlementReceipt,
@@ -44,6 +48,7 @@ const savedEnv = {
   BLOB_STORE_ID: process.env.BLOB_STORE_ID,
   BSC_TESTNET_RPC_URL: process.env.BSC_TESTNET_RPC_URL,
   EGOSHIELD_LAB_API_KEY: process.env.EGOSHIELD_LAB_API_KEY,
+  EGOSHIELD_PRODUCTION_LAB_AUTH: process.env.EGOSHIELD_PRODUCTION_LAB_AUTH,
   BSC_TESTNET_RELAYER_PRIVATE_KEY: process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY,
 };
 
@@ -252,6 +257,7 @@ before(async () => {
   delete process.env.BLOB_READ_WRITE_TOKEN;
   delete process.env.BLOB_STORE_ID;
   delete process.env.EGOSHIELD_LAB_API_KEY;
+  delete process.env.EGOSHIELD_PRODUCTION_LAB_AUTH;
   delete process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY;
   process.env.BSC_TESTNET_RPC_URL = "http://127.0.0.1:1";
 
@@ -285,6 +291,7 @@ before(async () => {
 beforeEach(async () => {
   await resetLocalStore();
   delete process.env.EGOSHIELD_LAB_API_KEY;
+  delete process.env.EGOSHIELD_PRODUCTION_LAB_AUTH;
   delete process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY;
 });
 
@@ -308,6 +315,7 @@ after(async () => {
   restoreEnvVar("BLOB_STORE_ID");
   restoreEnvVar("BSC_TESTNET_RPC_URL");
   restoreEnvVar("EGOSHIELD_LAB_API_KEY");
+  restoreEnvVar("EGOSHIELD_PRODUCTION_LAB_AUTH");
   restoreEnvVar("BSC_TESTNET_RELAYER_PRIVATE_KEY");
 });
 
@@ -1161,4 +1169,221 @@ test("15. Strict Private-Only Storage Guard: zero public blob fallback in server
       err instanceof DuplicateWithdrawalReceiptError &&
       err.duplicateReceiptIds.includes("rcpt_atomic_replay_01")
   );
+});
+
+test("16. Distributed atomic per-receipt withdrawal reservation blocks concurrent overlapping batches ([R1, R2] vs [R1]) and rolls back partial locks cleanly", async () => {
+  // Simulate two separate serverless instances racing on overlapping receipt batches simultaneously
+  const [resA, resB] = await Promise.all([
+    reserveReceiptsForWithdrawal(["rcpt_race_1", "rcpt_race_2"], "wd_race_A"),
+    reserveReceiptsForWithdrawal(["rcpt_race_1"], "wd_race_B"),
+  ]);
+
+  // Exactly one request must win and the other must fail with conflictingReceiptId === "rcpt_race_1"
+  assert.notEqual(
+    resA.ok,
+    resB.ok,
+    "Concurrent overlapping withdrawal reservations must NEVER both succeed"
+  );
+
+  const winner = resA.ok ? "wd_race_A" : "wd_race_B";
+  const loser = resA.ok ? resB : resA;
+  assert.equal(loser.ok, false);
+  if (!loser.ok) {
+    assert.equal(loser.conflictingReceiptId, "rcpt_race_1");
+  }
+
+  const lockR1 = await readWithdrawalLock("rcpt_race_1");
+  const lockR2 = await readWithdrawalLock("rcpt_race_2");
+  assert.equal(lockR1?.withdrawalId, winner);
+  assert.equal(lockR1?.state, "reserved");
+
+  if (winner === "wd_race_B") {
+    // If wd_race_B won R1, wd_race_A must NOT have left an orphaned lock on R2
+    assert.equal(lockR2, null);
+  } else {
+    assert.equal(lockR2?.withdrawalId, "wd_race_A");
+    assert.equal(lockR2?.state, "reserved");
+  }
+
+  // Test reverse-order partial rollback: lock R2 first, then try [R1, R2] -> R1 acquired then cleanly rolled back!
+  await resetLocalStore();
+  const seedR2 = await reserveReceiptsForWithdrawal(["rcpt_ord_2"], "wd_seed");
+  assert.equal(seedR2.ok, true);
+
+  const conflictBatch = await reserveReceiptsForWithdrawal(
+    ["rcpt_ord_1", "rcpt_ord_2"],
+    "wd_challenger"
+  );
+  assert.equal(conflictBatch.ok, false);
+  if (!conflictBatch.ok) {
+    assert.equal(conflictBatch.conflictingReceiptId, "rcpt_ord_2");
+  }
+  // rcpt_ord_1 MUST have been rolled back so future withdrawals of rcpt_ord_1 are never deadlocked
+  assert.equal(await readWithdrawalLock("rcpt_ord_1"), null);
+  assert.equal((await readWithdrawalLock("rcpt_ord_2"))?.withdrawalId, "wd_seed");
+});
+
+test("17. Withdrawal lock state machine enforces fail-closed point-of-no-return across reserved -> broadcast_pending -> confirmed", async () => {
+  const rId = `rcpt_fsm_${randomHex(4)}`;
+  const ownerId = "wd_fsm_owner";
+  const intruderId = "wd_fsm_intruder";
+
+  // 17a. Reserve lock -> another withdrawal cannot steal or release it
+  const reserved = await reserveReceiptsForWithdrawal([rId], ownerId);
+  assert.equal(reserved.ok, true);
+
+  await releaseWithdrawalReservations([rId], intruderId);
+  assert.equal((await readWithdrawalLock(rId))?.withdrawalId, ownerId);
+
+  // 17b. Owner CAN release a pre-broadcast "reserved" lock
+  await releaseWithdrawalReservations([rId], ownerId);
+  assert.equal(await readWithdrawalLock(rId), null);
+
+  // 17c. Re-reserve and advance to "broadcast_pending" -> release MUST NOT delete it (point of no return)
+  const reReserved = await reserveReceiptsForWithdrawal([rId], ownerId);
+  assert.equal(reReserved.ok, true);
+
+  await transitionWithdrawalLocks([rId], ownerId, "broadcast_pending");
+  assert.equal((await readWithdrawalLock(rId))?.state, "broadcast_pending");
+
+  await releaseWithdrawalReservations([rId], ownerId);
+  assert.equal((await readWithdrawalLock(rId))?.state, "broadcast_pending");
+
+  // Concurrent attempt against broadcast_pending lock MUST fail
+  const blockedDuringBroadcast = await reserveReceiptsForWithdrawal([rId], intruderId);
+  assert.equal(blockedDuringBroadcast.ok, false);
+
+  // 17d. Advance to "confirmed" with txHash -> permanently locked against release and replay
+  const txHash = `0x${randomHex(32)}`;
+  await transitionWithdrawalLocks([rId], ownerId, "confirmed", txHash);
+  const confirmedLock = await readWithdrawalLock(rId);
+  assert.equal(confirmedLock?.state, "confirmed");
+  assert.equal(confirmedLock?.txHash, txHash);
+
+  await releaseWithdrawalReservations([rId], ownerId);
+  assert.equal((await readWithdrawalLock(rId))?.state, "confirmed");
+
+  const blockedAfterConfirm = await reserveReceiptsForWithdrawal([rId], "wd_replay");
+  assert.equal(blockedAfterConfirm.ok, false);
+});
+
+test("18. POST /api/relayer-settle enforces Lab-approval-first Bilateral Fair Exchange (403 on unapproved contributor self-settlement)", async () => {
+  const contrib = await generateShieldedKeyring();
+  const created = await createSignedSubmission(contrib);
+  assert.equal(created.response.status, 201);
+
+  // 18a. Contributor validly signs settlement for their OWN unapproved submission -> 403 Fair-Exchange Enforcement
+  const ts1 = Date.now();
+  const sig1 = await signCanonicalPayload(
+    buildSettleAuthMessage({
+      submissionIds: [created.payload.id],
+      recipientPayAddress: contrib.payAddress,
+      authTimestamp: ts1,
+    }),
+    contrib.authPrivateKeyJwk!
+  );
+  const unapprovedRes = await relayerSettleRoute.POST(
+    makeJsonRequest("http://localhost/api/relayer-settle", "POST", {
+      submissionIds: [created.payload.id],
+      recipientPayAddress: contrib.payAddress,
+      authTimestamp: ts1,
+      authSignatureBase64: sig1,
+    })
+  );
+  const unapprovedBody = (await unapprovedRes.json()) as {
+    ok?: boolean;
+    error?: string;
+  };
+  assert.equal(unapprovedRes.status, 403);
+  assert.equal(unapprovedBody.ok, false);
+  assert.match(unapprovedBody.error ?? "", /fair-exchange|approved by the robotics lab/i);
+
+  // 18b. Once Lab approves the submission (labApprovedAt set server-side), the same signed settle passes Fair-Exchange guard (reaches 503 unconfigured relayer)
+  const storedSubs = await readServerSubmissions();
+  const target = storedSubs.find((s) => s.id === created.payload.id);
+  assert.ok(target);
+  await addServerSubmission({
+    ...target,
+    labApprovedAt: new Date().toISOString(),
+  });
+
+  const ts2 = Date.now();
+  const sig2 = await signCanonicalPayload(
+    buildSettleAuthMessage({
+      submissionIds: [created.payload.id],
+      recipientPayAddress: contrib.payAddress,
+      authTimestamp: ts2,
+    }),
+    contrib.authPrivateKeyJwk!
+  );
+  const approvedRes = await relayerSettleRoute.POST(
+    makeJsonRequest("http://localhost/api/relayer-settle", "POST", {
+      submissionIds: [created.payload.id],
+      recipientPayAddress: contrib.payAddress,
+      authTimestamp: ts2,
+      authSignatureBase64: sig2,
+    })
+  );
+  assert.equal(approvedRes.status, 503);
+});
+
+test("19. POST /api/labs/approve-clip enforces strict fail-closed production flag EGOSHIELD_PRODUCTION_LAB_AUTH=true", async () => {
+  const contrib = await generateShieldedKeyring();
+  const created = await createSignedSubmission(contrib);
+  assert.equal(created.response.status, 201);
+  const subId = created.payload.id;
+
+  const ts = Date.now();
+  const validLabSig = await signCanonicalPayload(
+    buildLabApproveAuthMessage({ submissionId: subId, authTimestamp: ts }),
+    DEMO_LAB_AUTH_PRIVATE_JWK
+  );
+
+  // 19a. EGOSHIELD_PRODUCTION_LAB_AUTH=true WITHOUT EGOSHIELD_LAB_API_KEY -> strictly fail-closed 503
+  process.env.EGOSHIELD_PRODUCTION_LAB_AUTH = "true";
+  delete process.env.EGOSHIELD_LAB_API_KEY;
+  try {
+    const misconfiguredRes = await labApproveRoute.POST(
+      makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
+        submissionId: subId,
+        authTimestamp: ts,
+        labSignatureBase64: validLabSig,
+      })
+    );
+    const misconfiguredBody = (await misconfiguredRes.json()) as {
+      ok?: boolean;
+      error?: string;
+    };
+    assert.equal(misconfiguredRes.status, 503);
+    assert.equal(misconfiguredBody.ok, false);
+    assert.match(misconfiguredBody.error ?? "", /EGOSHIELD_PRODUCTION_LAB_AUTH|EGOSHIELD_LAB_API_KEY/i);
+
+    // 19b. EGOSHIELD_PRODUCTION_LAB_AUTH=true WITH EGOSHIELD_LAB_API_KEY -> blocks missing header (401) and passes valid dual-factor auth (503 relayer unconfigured)
+    process.env.EGOSHIELD_LAB_API_KEY = "strict-prod-lab-key-2026";
+    const noHeaderRes = await labApproveRoute.POST(
+      makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
+        submissionId: subId,
+        authTimestamp: ts,
+        labSignatureBase64: validLabSig,
+      })
+    );
+    assert.equal(noHeaderRes.status, 401);
+
+    const validProdRes = await labApproveRoute.POST(
+      makeJsonRequest(
+        "http://localhost/api/labs/approve-clip",
+        "POST",
+        {
+          submissionId: subId,
+          authTimestamp: ts,
+          labSignatureBase64: validLabSig,
+        },
+        { "x-egoshield-lab-key": "strict-prod-lab-key-2026" }
+      )
+    );
+    assert.equal(validProdRes.status, 503);
+  } finally {
+    delete process.env.EGOSHIELD_PRODUCTION_LAB_AUTH;
+    delete process.env.EGOSHIELD_LAB_API_KEY;
+  }
 });

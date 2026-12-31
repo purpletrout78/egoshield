@@ -33,6 +33,9 @@ import {
   readServerReceipts,
   readServerWithdrawals,
   recordServerWithdrawalAtomic,
+  releaseWithdrawalReservations,
+  reserveReceiptsForWithdrawal,
+  transitionWithdrawalLocks,
 } from "@/lib/server-store";
 import type { SettlementReceipt, WithdrawalRecord } from "@/types/egoshield";
 
@@ -306,6 +309,9 @@ export async function POST(request: Request) {
   const authTimestamp = body.authTimestamp as number;
 
   let acquiredLock = false;
+  let durableWithdrawalId: string | null = null;
+  let durableReservedIds: string[] = [];
+  let broadcastStarted = false;
   try {
     // Cryptographic Contributor Authentication
     const pubKey = await findAuthPublicKeyForPayAddress(sourcePayAddress);
@@ -520,6 +526,24 @@ export async function POST(request: Request) {
 
     const valueWei = parseEther(sendAmountBnb.toFixed(6));
 
+    // Durable Cross-Instance Atomic Per-Receipt Reservation BEFORE any broadcast
+    const candidateWithdrawalId = `wd_${randomBytes(8).toString("hex")}`;
+    const reservation = await reserveReceiptsForWithdrawal(
+      sortedReceiptIds,
+      candidateWithdrawalId
+    );
+    if (!reservation.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Receipt '${reservation.conflictingReceiptId}' is already reserved or withdrawn by another request.`,
+        },
+        { status: 409, headers: NO_STORE_HEADERS }
+      );
+    }
+    durableWithdrawalId = candidateWithdrawalId;
+    durableReservedIds = reservation.reservedIds;
+
     const [alreadyUsed, poolBalanceWei, relayerBalanceWei] = await Promise.all([
       publicClient.readContract({
         address: EGOSHIELD_POOL_ADDRESS,
@@ -532,6 +556,7 @@ export async function POST(request: Request) {
     ]);
 
     if (alreadyUsed) {
+      await releaseWithdrawalReservations(durableReservedIds, durableWithdrawalId);
       return NextResponse.json(
         {
           ok: false,
@@ -543,6 +568,7 @@ export async function POST(request: Request) {
 
     // Strictly NO Relayer Auto-Drain: fail closed if EgoShieldPool escrow is insufficient
     if (poolBalanceWei < valueWei) {
+      await releaseWithdrawalReservations(durableReservedIds, durableWithdrawalId);
       return NextResponse.json(
         {
           ok: false,
@@ -554,6 +580,7 @@ export async function POST(request: Request) {
     }
 
     if (relayerBalanceWei === BigInt(0)) {
+      await releaseWithdrawalReservations(durableReservedIds, durableWithdrawalId);
       return NextResponse.json(
         {
           ok: false,
@@ -563,6 +590,14 @@ export async function POST(request: Request) {
         { status: 503, headers: NO_STORE_HEADERS }
       );
     }
+
+    // Point of no return: transition durable locks to broadcast_pending BEFORE tx dispatch
+    await transitionWithdrawalLocks(
+      durableReservedIds,
+      durableWithdrawalId,
+      "broadcast_pending"
+    );
+    broadcastStarted = true;
 
     const txHash = await walletClient.writeContract({
       address: EGOSHIELD_POOL_ADDRESS,
@@ -594,7 +629,7 @@ export async function POST(request: Request) {
 
     const explorerUrl = `https://testnet.bscscan.com/tx/${txHash}`;
     const withdrawal: WithdrawalRecord = {
-      id: `wd_${randomBytes(8).toString("hex")}`,
+      id: durableWithdrawalId,
       withdrawnAt: new Date().toISOString(),
       recipientWalletAddress,
       sourcePayAddressHash,
@@ -607,6 +642,12 @@ export async function POST(request: Request) {
       receiptIds: sortedReceiptIds,
     };
 
+    await transitionWithdrawalLocks(
+      durableReservedIds,
+      durableWithdrawalId,
+      "confirmed",
+      txHash
+    );
     await recordServerWithdrawalAtomic(withdrawal);
 
     return NextResponse.json(
@@ -679,6 +720,9 @@ export async function POST(request: Request) {
       { status: 500, headers: NO_STORE_HEADERS }
     );
   } finally {
+    if (!broadcastStarted && durableWithdrawalId && durableReservedIds.length > 0) {
+      await releaseWithdrawalReservations(durableReservedIds, durableWithdrawalId);
+    }
     if (acquiredLock) {
       for (const rid of sortedReceiptIds) {
         inFlightReceiptIds.delete(rid);

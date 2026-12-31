@@ -103,8 +103,20 @@ interface ApproveClipRequestBody {
 
 // Privacy invariant: never read or log contributor IP addresses.
 export async function POST(request: Request) {
-  // Lab Auth Gate #1: Optional Server Production Secret (timingSafeEqual)
+  // Lab Auth Gate #1: Production Lab API Secret (strictly fail-closed when production flag is set)
+  const strictProdAuth =
+    process.env.EGOSHIELD_PRODUCTION_LAB_AUTH?.trim().toLowerCase() === "true";
   const requiredLabApiKey = process.env.EGOSHIELD_LAB_API_KEY?.trim();
+  if (strictProdAuth && !requiredLabApiKey) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          "Strict production Lab auth is enabled (EGOSHIELD_PRODUCTION_LAB_AUTH=true) but EGOSHIELD_LAB_API_KEY is not configured on the server.",
+      },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
+  }
   if (requiredLabApiKey) {
     const providedLabKey =
       request.headers.get("x-egoshield-lab-key")?.trim() ?? "";
@@ -208,6 +220,9 @@ export async function POST(request: Request) {
         {
           ok: true,
           alreadySettled: true,
+          authMode: requiredLabApiKey
+            ? "production_api_key_plus_ecdsa"
+            : "interactive_demo_ecdsa",
           submission: sanitizeSubmissionForClient(sub),
           receipt: sanitizeReceiptForResponse(existingReceipt),
           ...(existingReceipt?.txHash
@@ -421,6 +436,9 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: true,
+        authMode: requiredLabApiKey
+          ? "production_api_key_plus_ecdsa"
+          : "interactive_demo_ecdsa",
         receipt: sanitizeReceiptForResponse(receipt),
         submission: sanitizeSubmissionForClient(updatedSub),
         explorerUrl,

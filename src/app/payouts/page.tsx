@@ -906,13 +906,19 @@ export default function PayoutsPage() {
           </div>
         </section>
 
-        {/* Card 2: Ready to Claim Card (Amber/Zinc Card) */}
+        {/* Card 2: Fair-Exchange Pending / Ready to Claim Card */}
         <section className="flex min-w-0 flex-col justify-between rounded-2xl border border-amber-500/30 bg-zinc-900/80 p-5 shadow-xl shadow-black/25 sm:p-6">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-semibold text-amber-200">
                 <Zap className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-                <span>Ready to Claim</span>
+                <span>
+                  {pendingSubmissions.some((s) => Boolean(s.labApprovedAt))
+                    ? "Ready to Claim"
+                    : pendingSubmissions.length > 0
+                      ? "Awaiting Lab Fair-Exchange"
+                      : "Pending Earnings"}
+                </span>
               </span>
 
               <span className="font-mono text-xs text-zinc-400">
@@ -931,9 +937,11 @@ export default function PayoutsPage() {
             </div>
 
             <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
-              {pendingSubmissions.length > 0
-                ? "Verified clips waiting to be credited privately into your AnomaPay Shielded Balance on EgoShieldPool (gasless on any phone)."
-                : "All verified clips are already settled into your Shielded Balance. Record another quick chore anytime to earn more."}
+              {pendingSubmissions.some((s) => Boolean(s.labApprovedAt))
+                ? "Lab-approved clips ready to settle privately into your AnomaPay Shielded Balance on EgoShieldPool (gasless on any phone)."
+                : pendingSubmissions.length > 0
+                  ? "Encrypted clips locked under bilateral Fair Exchange. As soon as the Robotics Lab approves your AI-verified clip in the Lab Console, EgoShieldPool credits your Shielded Balance automatically and unlocks their decryption key."
+                  : "All verified clips are already settled into your Shielded Balance. Record another quick chore anytime to earn more."}
             </p>
 
             {/* Compact Pending Clips List */}
@@ -1003,7 +1011,7 @@ export default function PayoutsPage() {
               </div>
             )}
 
-            {pendingSubmissions.length > 0 ? (
+            {pendingSubmissions.some((s) => Boolean(s.labApprovedAt)) ? (
               <button
                 type="button"
                 onClick={() => void handleSettlePrivately()}
@@ -1018,10 +1026,37 @@ export default function PayoutsPage() {
                 ) : (
                   <>
                     <ShieldCheck className="h-4 w-4 shrink-0" />
-                    <span>Claim Earnings Privately</span>
+                    <span>Claim Approved Earnings Privately</span>
                   </>
                 )}
               </button>
+            ) : pendingSubmissions.length > 0 ? (
+              <div className="space-y-2.5">
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                  <span>
+                    <strong>Fair-Exchange Guard Active:</strong> Clips settle
+                    only when the Robotics Lab approves and pays on{" "}
+                    <code className="font-mono text-amber-100">
+                      EgoShieldPool
+                    </code>
+                    —neither party can bypass payment or approval.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshLiveOnChainAndReceipts()}
+                  disabled={refreshingPool}
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950/80 px-5 py-2.5 text-xs font-semibold text-zinc-100 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 shrink-0 ${
+                      refreshingPool ? "animate-spin" : ""
+                    }`}
+                  />
+                  <span>Check for Lab Settlement</span>
+                </button>
+              </div>
             ) : (
               <Link
                 href="/tasks"

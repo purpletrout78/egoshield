@@ -202,6 +202,15 @@ function renderFairExchangeBadge(sub: SubmissionRecord) {
 export default function LabsPage() {
   // Compact collapsible Create New Bounty panel state
   const [createFormOpen, setCreateFormOpen] = useState<boolean>(false);
+  const [labKeyPanelOpen, setLabKeyPanelOpen] = useState<boolean>(false);
+  const [labApiKey, setLabApiKey] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    try {
+      return window.sessionStorage.getItem("egoshield_lab_api_key_session") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [title, setTitle] = useState<string>("");
   const [category, setCategory] = useState<TaskCategory>("Kitchen");
   const [labAlias, setLabAlias] = useState<string>("Confidential Lab #09");
@@ -634,9 +643,16 @@ export default function LabsPage() {
         DEMO_LAB_AUTH_PRIVATE_JWK
       );
 
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (labApiKey.trim()) {
+        headers["x-egoshield-lab-key"] = labApiKey.trim();
+      }
+
       const response = await fetch("/api/labs/approve-clip", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           submissionId: sub.id,
           authTimestamp,
@@ -652,6 +668,12 @@ export default function LabsPage() {
       }
 
       if (!response.ok || !payload.ok) {
+        if (
+          response.status === 401 &&
+          (payload.error?.toLowerCase().includes("x-egoshield-lab-key") ?? false)
+        ) {
+          setLabKeyPanelOpen(true);
+        }
         throw new Error(
           payload.error ||
             `Escrow settlement failed with status HTTP ${response.status}.`
@@ -822,6 +844,21 @@ export default function LabsPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              onClick={() => setLabKeyPanelOpen((prev) => !prev)}
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-xs font-semibold transition ${
+                labApiKey.trim()
+                  ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-300"
+                  : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-amber-500/50 hover:text-amber-200"
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {labApiKey.trim() ? "Operator Key Active" : "Operator Key"}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void refreshConsoleData()}
               disabled={isRefreshing}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2 font-mono text-xs font-semibold text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
@@ -850,6 +887,57 @@ export default function LabsPage() {
           </div>
         </div>
       </div>
+
+      {/* Optional Production Lab Operator API Key Drawer (Session-Only Memory) */}
+      {labKeyPanelOpen && (
+        <section className="mt-5 rounded-2xl border border-amber-500/30 bg-zinc-900/75 p-4">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div className="min-w-0">
+              <p className="font-mono text-xs font-semibold uppercase tracking-wider text-amber-300">
+                Production Lab Operator Credential (x-egoshield-lab-key)
+              </p>
+              <p className="mt-1 text-xs text-zinc-400">
+                Optional in interactive demo mode; required whenever the server
+                sets <code className="font-mono text-zinc-200">EGOSHIELD_LAB_API_KEY</code>.
+                Stored strictly in tab <code className="font-mono text-zinc-200">sessionStorage</code>.
+              </p>
+            </div>
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <input
+                type="password"
+                value={labApiKey}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLabApiKey(val);
+                  try {
+                    if (val.trim()) {
+                      window.sessionStorage.setItem(
+                        "egoshield_lab_api_key_session",
+                        val
+                      );
+                    } else {
+                      window.sessionStorage.removeItem(
+                        "egoshield_lab_api_key_session"
+                      );
+                    }
+                  } catch {
+                    // ignore sessionStorage restrictions
+                  }
+                }}
+                placeholder="Paste server EGOSHIELD_LAB_API_KEY..."
+                className="min-h-[40px] w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500/50 focus:outline-none sm:w-72"
+              />
+              <button
+                type="button"
+                onClick={() => setLabKeyPanelOpen(false)}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Compact Collapsible Create Confidential Bounty Panel */}
       {(createFormOpen || createdTask) && (

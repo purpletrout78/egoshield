@@ -12,8 +12,8 @@ import type { SubmissionRecord } from "@/types/egoshield";
  *   before uploading ciphertext metadata. EgoShield servers store only the RSA-OAEP-256
  *   wrapped key and enforce fair-exchange key release via `/api/clips/[id]/key` only
  *   after settlement is verified on EgoShieldPool.
- * - For this interactive hackathon Robotics Lab Console demo, the Lab portal embeds a
- *   dedicated demo Robotics Lab RSA-2048 keypair locally in-browser so judges can verify
+ * - For the interactive Robotics Lab Console sandbox, the Lab portal embeds a
+ *   dedicated demo Robotics Lab RSA-2048 keypair locally in-browser so evaluators can verify
  *   full end-to-end RSA-OAEP-256 key unwrapping + AES-256-GCM video decryption live.
  */
 

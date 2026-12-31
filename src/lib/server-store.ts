@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { get, put } from "@vercel/blob";
+import { del, get, put } from "@vercel/blob";
 import { keccak256, toBytes } from "viem";
 import {
   hashPayAddress,
@@ -23,6 +23,7 @@ const BLOB_TASKS_PATH = "egoshield/tasks.json";
 const BLOB_SUBMISSIONS_PATH = "egoshield/submissions.json";
 const BLOB_RECEIPTS_PATH = "egoshield/receipts.json";
 const BLOB_WITHDRAWALS_PATH = "egoshield/withdrawals.json";
+const BLOB_WITHDRAWAL_LOCKS_PREFIX = "egoshield/withdrawal-locks";
 const BLOB_CLIPS_PREFIX = "egoshield/clips";
 
 const LOCAL_STORE_DIR = "/tmp/egoshield-store";
@@ -30,6 +31,7 @@ const LOCAL_TASKS_FILE = path.join(LOCAL_STORE_DIR, "tasks.json");
 const LOCAL_SUBMISSIONS_FILE = path.join(LOCAL_STORE_DIR, "submissions.json");
 const LOCAL_RECEIPTS_FILE = path.join(LOCAL_STORE_DIR, "receipts.json");
 const LOCAL_WITHDRAWALS_FILE = path.join(LOCAL_STORE_DIR, "withdrawals.json");
+const LOCAL_WITHDRAWAL_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "withdrawal-locks");
 const LOCAL_CLIPS_DIR = path.join(LOCAL_STORE_DIR, "clips");
 
 const LEGACY_MOCK_TASK_IDS: ReadonlySet<string> = new Set([
@@ -591,6 +593,224 @@ export async function recordServerWithdrawalAtomic(
     await writeJsonState(BLOB_WITHDRAWALS_PATH, LOCAL_WITHDRAWALS_FILE, updated);
     return updated;
   });
+}
+
+export type WithdrawalLockState =
+  | "reserved"
+  | "broadcast_pending"
+  | "confirmed";
+
+export interface WithdrawalLockRecord {
+  receiptId: string;
+  withdrawalId: string;
+  state: WithdrawalLockState;
+  reservedAt: string;
+  updatedAt: string;
+  txHash?: string;
+}
+
+function getWithdrawalLockPaths(receiptId: string): {
+  safeId: string;
+  blobPath: string;
+  localPath: string;
+} {
+  const safeId = sanitizeClipId(receiptId);
+  return {
+    safeId,
+    blobPath: `${BLOB_WITHDRAWAL_LOCKS_PREFIX}/${safeId}.json`,
+    localPath: path.join(LOCAL_WITHDRAWAL_LOCKS_DIR, `${safeId}.json`),
+  };
+}
+
+function isBlobAlreadyExistsError(err: unknown): boolean {
+  const msg =
+    err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("already exists") ||
+    msg.includes("allowoverwrite") ||
+    msg.includes("409") ||
+    msg.includes("conflict")
+  );
+}
+
+export async function readWithdrawalLock(
+  receiptId: string
+): Promise<WithdrawalLockRecord | null> {
+  const { blobPath, localPath } = getWithdrawalLockPaths(receiptId);
+  if (getStorageMode() === "vercel_blob") {
+    const response = await getPrivateBlobResponse(blobPath);
+    if (!response) return null;
+    try {
+      return (await response.json()) as WithdrawalLockRecord;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const raw = await fs.readFile(localPath, "utf8");
+    return JSON.parse(raw) as WithdrawalLockRecord;
+  } catch {
+    return null;
+  }
+}
+
+async function createExclusiveWithdrawalLock(
+  record: WithdrawalLockRecord
+): Promise<boolean> {
+  const { blobPath, localPath } = getWithdrawalLockPaths(record.receiptId);
+  const payload = JSON.stringify(record, null, 2);
+
+  if (getStorageMode() === "vercel_blob") {
+    try {
+      await put(blobPath, payload, {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: "application/json",
+      });
+      return true;
+    } catch (err: unknown) {
+      if (isPrivateBlobAccessMismatchError(err)) {
+        throw new PrivateBlobConfigurationError(
+          "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+        );
+      }
+      if (isBlobAlreadyExistsError(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  await ensureDir(LOCAL_WITHDRAWAL_LOCKS_DIR);
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+  try {
+    handle = await fs.open(localPath, "wx");
+    await handle.writeFile(payload, "utf8");
+    return true;
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "EEXIST") {
+      return false;
+    }
+    throw err;
+  } finally {
+    if (handle) {
+      await handle.close();
+    }
+  }
+}
+
+/**
+ * Distributed atomic per-receipt withdrawal reservation across serverless instances.
+ * Acquires exclusive locks in deterministic sorted order BEFORE broadcasting any
+ * on-chain transaction. Uses Vercel Blob `allowOverwrite: false` (or POSIX O_EXCL `wx`
+ * locally) so overlapping concurrent batches like `[R1, R2]` and `[R1]` can never
+ * both proceed. On any conflict, releases only locks acquired by this `withdrawalId`.
+ */
+export async function reserveReceiptsForWithdrawal(
+  receiptIds: string[],
+  withdrawalId: string
+): Promise<
+  | { ok: true; reservedIds: string[] }
+  | { ok: false; conflictingReceiptId: string }
+> {
+  const sortedUnique = Array.from(
+    new Set(
+      receiptIds
+        .filter((id) => typeof id === "string" && id.trim().length > 0)
+        .map((id) => id.trim())
+    )
+  ).sort();
+
+  const acquired: string[] = [];
+  const now = new Date().toISOString();
+
+  for (const receiptId of sortedUnique) {
+    const created = await createExclusiveWithdrawalLock({
+      receiptId,
+      withdrawalId,
+      state: "reserved",
+      reservedAt: now,
+      updatedAt: now,
+    });
+    if (!created) {
+      if (acquired.length > 0) {
+        await releaseWithdrawalReservations(acquired, withdrawalId);
+      }
+      return { ok: false, conflictingReceiptId: receiptId };
+    }
+    acquired.push(receiptId);
+  }
+
+  return { ok: true, reservedIds: acquired };
+}
+
+/**
+ * Advances reserved receipt locks owned by `withdrawalId` to `"broadcast_pending"`
+ * (point of no return immediately before `unshieldPayout` broadcast) or `"confirmed"`.
+ */
+export async function transitionWithdrawalLocks(
+  receiptIds: string[],
+  withdrawalId: string,
+  nextState: "broadcast_pending" | "confirmed",
+  txHash?: string
+): Promise<void> {
+  const now = new Date().toISOString();
+  for (const receiptId of receiptIds) {
+    const current = await readWithdrawalLock(receiptId);
+    if (!current || current.withdrawalId !== withdrawalId) {
+      continue;
+    }
+    const updated: WithdrawalLockRecord = {
+      ...current,
+      state: nextState,
+      updatedAt: now,
+      ...(txHash ? { txHash } : {}),
+    };
+    const { blobPath, localPath } = getWithdrawalLockPaths(receiptId);
+    const payload = JSON.stringify(updated, null, 2);
+    if (getStorageMode() === "vercel_blob") {
+      await putPrivateBlob(blobPath, payload, "application/json");
+    } else {
+      await writeLocalAtomic(localPath, payload);
+    }
+  }
+}
+
+/**
+ * Releases pre-broadcast `"reserved"` locks owned by `withdrawalId` when validation
+ * or pre-flight RPC checks fail before transaction submission.
+ * NEVER releases `"broadcast_pending"` or `"confirmed"` locks (fail-closed against
+ * indeterminate broadcast double-spend).
+ */
+export async function releaseWithdrawalReservations(
+  receiptIds: string[],
+  withdrawalId: string
+): Promise<void> {
+  for (const receiptId of receiptIds) {
+    try {
+      const current = await readWithdrawalLock(receiptId);
+      if (
+        !current ||
+        current.withdrawalId !== withdrawalId ||
+        current.state !== "reserved"
+      ) {
+        continue;
+      }
+      const { blobPath, localPath } = getWithdrawalLockPaths(receiptId);
+      if (getStorageMode() === "vercel_blob") {
+        await del(blobPath);
+      } else {
+        await fs.unlink(localPath).catch(() => {});
+      }
+    } catch {
+      // Best-effort cleanup of pre-broadcast locks only
+    }
+  }
 }
 
 export async function addServerWithdrawal(

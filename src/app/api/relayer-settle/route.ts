@@ -218,46 +218,13 @@ export async function POST(request: Request) {
     );
     const taskMap = new Map(allTasks.map((t) => [t.id, t]));
 
-    const subs: SubmissionRecord[] = [];
-    for (const id of submissionIds) {
-      const sub = submissionMap.get(id);
-      if (!sub) {
-        return NextResponse.json(
-          {
-            ok: false,
-            contractAddress: EGOSHIELD_POOL_ADDRESS,
-            error: `Submission '${id}' not found on server.`,
-          },
-          { status: 404, headers: NO_STORE_HEADERS }
-        );
-      }
-      if (sub.contributorPayAddress !== recipientPayAddress) {
-        return NextResponse.json(
-          {
-            ok: false,
-            contractAddress: EGOSHIELD_POOL_ADDRESS,
-            error: `Submission '${id}' does not belong to recipientPayAddress.`,
-          },
-          { status: 403, headers: NO_STORE_HEADERS }
-        );
-      }
-      if (sub.status !== "pending_payout") {
-        return NextResponse.json(
-          {
-            ok: false,
-            contractAddress: EGOSHIELD_POOL_ADDRESS,
-            error: `Submission '${id}' is already settled and cannot be settled again.`,
-          },
-          { status: 409, headers: NO_STORE_HEADERS }
-        );
-      }
-      subs.push(sub);
-    }
-
+    // Authenticate contributor ECDSA P-256 signature BEFORE inspecting business state (401 before 403/404)
     const rawPubKey =
-      subs[0]?.contributorAuthPublicKeyJwk ??
-      subs.find((s) => isValidEcP256PublicJwk(s.contributorAuthPublicKeyJwk))
-        ?.contributorAuthPublicKeyJwk ??
+      allSubmissions.find(
+        (s) =>
+          s.contributorPayAddress === recipientPayAddress &&
+          isValidEcP256PublicJwk(s.contributorAuthPublicKeyJwk)
+      )?.contributorAuthPublicKeyJwk ??
       (await findAuthPublicKeyForPayAddress(recipientPayAddress));
 
     if (!rawPubKey || !isValidEcP256PublicJwk(rawPubKey)) {
@@ -292,6 +259,53 @@ export async function POST(request: Request) {
         },
         { status: 401, headers: NO_STORE_HEADERS }
       );
+    }
+
+    const subs: SubmissionRecord[] = [];
+    for (const id of submissionIds) {
+      const sub = submissionMap.get(id);
+      if (!sub) {
+        return NextResponse.json(
+          {
+            ok: false,
+            contractAddress: EGOSHIELD_POOL_ADDRESS,
+            error: `Submission '${id}' not found on server.`,
+          },
+          { status: 404, headers: NO_STORE_HEADERS }
+        );
+      }
+      if (sub.contributorPayAddress !== recipientPayAddress) {
+        return NextResponse.json(
+          {
+            ok: false,
+            contractAddress: EGOSHIELD_POOL_ADDRESS,
+            error: `Submission '${id}' does not belong to recipientPayAddress.`,
+          },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+      if (sub.status !== "pending_payout") {
+        return NextResponse.json(
+          {
+            ok: false,
+            contractAddress: EGOSHIELD_POOL_ADDRESS,
+            error: `Submission '${id}' is already settled and cannot be settled again.`,
+          },
+          { status: 409, headers: NO_STORE_HEADERS }
+        );
+      }
+      if (!sub.labApprovedAt) {
+        return NextResponse.json(
+          {
+            ok: false,
+            contractAddress: EGOSHIELD_POOL_ADDRESS,
+            error:
+              "Fair-Exchange Enforcement: clip must be approved by the Robotics Lab before payout settlement. Once approved in /labs, earnings settle automatically on EgoShieldPool.",
+          },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+      subs.push(sub);
     }
 
     const privateKey = getRelayerPrivateKey();

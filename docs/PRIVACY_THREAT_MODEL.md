@@ -106,7 +106,7 @@ The matrix below maps **every sensitive data artifact** across all **six system 
 
 ## 3. Cryptographic, API Hardening & Smart Contract Controls Implemented Today
 
-Every control below is live in the repository and verified by **53 automated tests across 4 suites** (`npm test`).
+Every control below is live in the repository and verified by **57 automated tests across 4 suites** (`npm test`).
 
 ### 3.1 On-Device Visual, Audio & Metadata Redaction
 
@@ -149,14 +149,18 @@ Implemented in [`src/lib/auth-signature.ts`](../src/lib/auth-signature.ts), [`sr
 - **100% Server-Authoritative Pricing & Status:**
   - `POST /api/submissions` unconditionally forces `status: "pending_payout"`, clamps `durationSec` to `[1, task.maxDurationSec]`, and recomputes `payoutUsd` and `payoutBnbEstimate` strictly from the server task record—ignoring client-supplied `payoutUsd`, `status`, or `settlementReceiptId`.
   - `POST /api/relayer-settle`, `POST /api/labs/approve-clip`, and `POST /api/relayer-withdraw` recompute all USD and `tBNB` payout values strictly server-side from verified stored records.
-- **Robotics Lab Dual-Factor Approval (`POST /api/labs/approve-clip`):**
+- **Bilateral Fair-Exchange State Machine (`POST /api/relayer-settle`):**
+  - Verifies the contributor's ECDSA P-256 signature *first* (`401`), then checks submission ownership (`403`) and settlement status (`409`), and strictly enforces `Boolean(sub.labApprovedAt)` (**HTTP `403 Forbidden`** `"Fair-Exchange Enforcement"` if unapproved). Contributors cannot bypass Robotics Lab inspection to self-settle unapproved clips; settlement occurs atomically when the Lab approves the clip in `/labs`.
+- **Robotics Lab Dual-Factor Approval & Strict Production Flag (`POST /api/labs/approve-clip`):**
   - Always verifies a fresh ECDSA P-256 signature (`egoshield:lab-approve:v1:<submissionId>:<authTimestamp>`) against `DEMO_LAB_AUTH_PUBLIC_JWK` (**HTTP `401`** on missing/invalid/stale signature).
-  - When `EGOSHIELD_LAB_API_KEY` is configured on the server, requests must **also** supply a matching `x-egoshield-lab-key` header checked via SHA-256 digest + `crypto.timingSafeEqual` (**HTTP `401`** on missing/wrong credential).
+  - When `EGOSHIELD_LAB_API_KEY` is configured on the server, requests must **also** supply a matching `x-egoshield-lab-key` header checked via SHA-256 digest + `crypto.timingSafeEqual` (**HTTP `401`** on missing/wrong credential; operators can supply it client-side via the session-only **Operator Key** drawer in `/labs`).
+  - When `EGOSHIELD_PRODUCTION_LAB_AUTH=true` is set and `EGOSHIELD_LAB_API_KEY` is missing, the route strictly fails closed with **HTTP `503 Service Unavailable`**, eliminating any possibility of silently falling back to the interactive demo gate in production.
 - **Privacy-Scoped Receipt & Withdrawal Reads (Zero Cross-User Linkage):**
   - `GET /api/receipts` redacts every `recipientPayAddress` to `"REDACTED_SHIELDED_PAYADDRESS"` for unauthenticated callers and other contributors, revealing the real `recipientPayAddress` **only** when valid signed owner headers (`x-egoshield-pay-address`, `x-egoshield-auth-ts`, `x-egoshield-auth-sig`) are verified, and always strips `contributorAuthPublicKeyJwk`.
   - `GET /api/relayer-withdraw` returns `{ withdrawals: [], authenticated: false, aggregateCount }` for unauthenticated callers (zero wallet addresses, `txHash`, or `PayAddress` leaked). Authenticated callers receive **only** withdrawals matching their salted `sourcePayAddressHash = SHA-256("egoshield:payaddress:v1:" + payAddress)`, with raw `sourcePayAddress` never persisted or returned.
-- **Atomic Double-Withdraw Prevention, 24h Rate Limits & Zero Relayer Auto-Drain (`POST /api/relayer-withdraw`):**
-  - Enforces ECDSA P-256 owner authentication (`401`), receipt existence (`404`), receipt ownership (`403`), in-flight per-receipt lock (`409`), and serialized atomic persistence via `recordServerWithdrawalAtomic` (`DuplicateWithdrawalReceiptError` -> `409 Conflict`).
+- **Distributed Cross-Instance Withdrawal Locks, Replay Defense, 24h Caps & Zero Relayer Auto-Drain (`POST /api/relayer-withdraw`):**
+  - Enforces ECDSA P-256 owner authentication (`401`), receipt existence (`404`), receipt ownership (`403`), and in-process per-receipt lock (`409`).
+  - **Durable Atomic Per-Receipt Reservation State Machine (`reserved -> broadcast_pending -> confirmed`):** Before broadcasting `EgoShieldPool.unshieldPayout`, `reserveReceiptsForWithdrawal` acquires exclusive per-receipt lock objects in deterministic sorted order via Private Vercel Blob `allowOverwrite: false` (or POSIX `O_EXCL` `wx` locally), rolling back any partial acquisitions on contention (**HTTP `409 Conflict`**). This defeats concurrent cross-instance replay races across overlapping batches (e.g., `[R1, R2]` racing `[R1]` on two separate Vercel serverless instances). Locks advance to `"broadcast_pending"` immediately before `writeContract` (point of no return: pre-broadcast errors release `"reserved"` locks, whereas `"broadcast_pending"` and `"confirmed"` locks are NEVER released) and finalize to `"confirmed"` alongside `recordServerWithdrawalAtomic` (`DuplicateWithdrawalReceiptError` -> `409`).
   - Enforces rolling 24-hour limits (**HTTP `429 Too Many Requests`**): max **`10` withdrawals/24h per account**, max **`0.01 tBNB`/24h per account**, max **`0.025 tBNB`/24h globally**, and per-withdrawal bounds **`0.00005`–`0.005 tBNB`**.
   - Explicitly checks `EgoShieldPool` escrow balance (`poolBalanceWei < valueWei`) and fails closed with **HTTP `503`** rather than auto-draining the relayer's personal gas wallet.
 
@@ -211,7 +215,8 @@ Implemented in [`contracts/EgoShieldPool.sol`](../contracts/EgoShieldPool.sol) a
    - When a contributor later cashes out (Step 2), `unshieldPayout` burns an **independent** `withdrawalNullifier = keccak256("egoshield:unshield:v1:" + sourcePayAddressHash + ":" + sortedReceiptIds.join(","))` and transfers native `tBNB` from the **shared pool balance** to any fresh `0x...` wallet or exchange deposit address.
 2. **Zero On-Chain Foreign Key Between Settlement and Unshield:**
    - Because `withdrawalNullifier` is cryptographically domain-separated from Step 1 `nullifierHash` and does not reference any `bountyId` or `contentRoot`, a passive BNB Smart Chain observer cannot deterministically link a `ShieldedPayoutUnshielded` recipient address back to a specific clip settlement or robotics lab bounty.
-3. **Practical Anonymity-Set Caveats (Honest Engineering Bounds):**
+3. **Exact Payment-Privacy Precision & Practical Anonymity-Set Caveats (Honest Engineering Bounds):**
+   - **Step 2 Cash-Out Is Public On-Chain (Unlinkability, Not Hidden-Amount ZK Transfer):** `EgoShieldPool.ShieldedPayoutUnshielded` publicly records `recipient`, `amountWei`, `relayer`, and `withdrawalNullifier` on BNB Smart Chain. Consequently, Step 2 cash-out itself is **not** a hidden-amount private transfer on BSC; the concrete on-chain privacy guarantee is **breaking any deterministic link between a contributor's home video / chore / robotics lab bounty and their public `0x...` cash-out wallet**.
    - As with any pooled escrow system, on-chain unlinkability depends on the **anonymity set size** (concurrent funded bounties, settled clips, and independent withdrawals). In low-traffic periods, immediate back-to-back settle-then-withdraw timing or distinctive exact payout amounts can provide probabilistic side-channel hints. Contributors strengthen unlinkability by batching multiple receipts into a single withdrawal, delaying Step 2 cash-outs, and withdrawing to fresh exchange deposit or single-use `0x...` addresses.
    - In V2, the gasless relayer server still sees the linkage transiently during Step 2 `POST /api/relayer-withdraw` (eliminated in V3.1 via client-side ZK-SNARK withdrawal proofs).
 
@@ -257,7 +262,7 @@ Intellectual honesty is a core requirement of any security architecture. The fol
 ### 6.3 Interactive Demo Robotics Lab Credentials (`src/lib/lab-keys.ts` & `src/lib/auth-signature.ts`)
 
 - **Current Limitation:** To allow independent reviewers and evaluators to test end-to-end Lab clip approval, **RSA-OAEP-256 key unwrapping**, and **AES-256-GCM video decryption** live in `/labs` without provisioning an external Hardware Security Module (HSM), `src/lib/lab-keys.ts` embeds a demo RSA-2048 JWK pair (`DEMO_LAB_PUBLIC_JWK` / `DEMO_LAB_PRIVATE_JWK`) and `src/lib/auth-signature.ts` embeds a demo Lab ECDSA P-256 signing pair (`DEMO_LAB_AUTH_PUBLIC_JWK` / `DEMO_LAB_AUTH_PRIVATE_JWK`).
-- **Active Production Mitigation:** Setting `EGOSHIELD_LAB_API_KEY` on the server immediately layers a constant-time (`timingSafeEqual`) server secret gate (`x-egoshield-lab-key`) on `POST /api/labs/approve-clip` so the public demo ECDSA key alone cannot authorize production settlements. Furthermore, `wrapAesKeyWithLabPublicKey`, `unwrapAesKeyWithLabPrivateKey`, and `generateEphemeralLabKeypair` already support arbitrary per-Lab HSM/vault keypairs so production Labs register **only their public JWK** and never ship private keys.
+- **Active Production Mitigation:** Setting `EGOSHIELD_LAB_API_KEY` on the server immediately layers a constant-time (`timingSafeEqual`) server secret gate (`x-egoshield-lab-key`, enterable via the session-only **Operator Key** drawer in `/labs`) on `POST /api/labs/approve-clip` so the public demo ECDSA key alone cannot authorize production settlements. Setting `EGOSHIELD_PRODUCTION_LAB_AUTH=true` strictly fails closed with HTTP `503` if `EGOSHIELD_LAB_API_KEY` is ever accidentally omitted in production. Furthermore, `wrapAesKeyWithLabPublicKey`, `unwrapAesKeyWithLabPrivateKey`, and `generateEphemeralLabKeypair` already support arbitrary per-Lab HSM/vault keypairs so production Labs register **only their public JWK** and never ship private keys.
 
 ### 6.4 Bulk `.enc` Media Upload vs. Nym Mixnet Commitment Routing
 
