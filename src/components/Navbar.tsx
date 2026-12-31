@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Shield,
   Camera,
   ListChecks,
   Wallet,
@@ -60,17 +59,19 @@ export function Navbar() {
         {/* Brand Logo */}
         <Link href="/" className="group flex items-center gap-2.5">
           <div
-            className={`relative flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+            className={`relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-zinc-950 transition ${
               isLabPortal
-                ? "border-amber-500/35 bg-amber-500/10 text-amber-400 group-hover:border-amber-400/60"
-                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400 group-hover:border-emerald-400/50 group-hover:bg-emerald-500/15"
+                ? "border-amber-500/45 shadow-sm shadow-amber-500/10 group-hover:border-amber-400/70"
+                : "border-emerald-500/35 shadow-sm shadow-emerald-500/10 group-hover:border-emerald-400/60"
             }`}
           >
-            <Shield className="h-5 w-5" />
-            <Camera
-              className={`absolute h-2.5 w-2.5 translate-y-[0.5px] ${
-                isLabPortal ? "text-amber-200" : "text-emerald-200"
-              }`}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo.png"
+              alt="EgoShield logo"
+              width={36}
+              height={36}
+              className="h-full w-full object-cover"
             />
           </div>
           <div className="flex flex-col">

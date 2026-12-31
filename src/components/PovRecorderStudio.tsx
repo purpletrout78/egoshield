@@ -639,8 +639,10 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     setIsDesktopDevice(desktop);
 
     const searchParams = new URLSearchParams(window.location.search);
-    if (searchParams.get("mode") === "camera") {
+    if (!desktop && searchParams.get("mode") === "camera") {
       setInputMode("camera");
+    } else if (desktop && searchParams.get("mode") === "camera") {
+      setShowMobileQrModal(true);
     }
 
     const url = `${window.location.origin}/record/${encodeURIComponent(
@@ -1929,51 +1931,57 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Mode Toggle, 16:9 Viewfinder & Big Minute-Style Record Bar */}
         <div className="min-w-0 space-y-3 lg:col-span-8">
-          {/* Compact Mode Segmented Switch */}
+          {/* Compact Mode Switch (Desktop: Sample POV + Film on Phone QR · Mobile: My Camera + Sample POV) */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-              <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 sm:inline-flex sm:w-auto">
-                <button
-                  type="button"
-                  disabled={isRecording}
-                  onClick={handleSelectMyCamera}
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
-                    inputMode === "camera"
-                      ? "bg-emerald-500 text-zinc-950 shadow-sm"
-                      : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
-                  } disabled:cursor-not-allowed disabled:opacity-50`}
-                >
-                  <Camera className="h-4 w-4 shrink-0" />
-                  <span className="truncate">My Camera</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isRecording}
-                  onClick={() => {
-                    setCameraNotice(null);
-                    setInputMode("demo");
-                  }}
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
-                  inputMode === "demo"
-                    ? "bg-emerald-500 text-zinc-950 shadow-sm"
-                    : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
-                } disabled:cursor-not-allowed disabled:opacity-50`}
-              >
-                  <Film className="h-4 w-4 shrink-0" />
-                  <span className="truncate">Sample POV Video</span>
-                </button>
-              </div>
-
-              {isDesktopDevice && (
-                <button
-                  type="button"
-                  disabled={isRecording}
-                  onClick={() => setShowMobileQrModal(true)}
-                  className="hidden min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50 md:inline-flex"
-                >
-                  <QrCode className="h-4 w-4 shrink-0" />
-                  <span>Film on Phone (QR)</span>
-                </button>
+              {isDesktopDevice ? (
+                <>
+                  <div className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 shadow-sm sm:text-sm">
+                    <Film className="h-4 w-4 shrink-0" />
+                    <span>Sample POV Video</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRecording}
+                    onClick={() => setShowMobileQrModal(true)}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50 sm:text-sm"
+                  >
+                    <QrCode className="h-4 w-4 shrink-0" />
+                    <span>Film on Phone (QR)</span>
+                  </button>
+                </>
+              ) : (
+                <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 sm:inline-flex sm:w-auto">
+                  <button
+                    type="button"
+                    disabled={isRecording}
+                    onClick={handleSelectMyCamera}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                      inputMode === "camera"
+                        ? "bg-emerald-500 text-zinc-950 shadow-sm"
+                        : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
+                    } disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    <Camera className="h-4 w-4 shrink-0" />
+                    <span className="truncate">My Camera</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRecording}
+                    onClick={() => {
+                      setCameraNotice(null);
+                      setInputMode("demo");
+                    }}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                      inputMode === "demo"
+                        ? "bg-emerald-500 text-zinc-950 shadow-sm"
+                        : "text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100"
+                    } disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    <Film className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Sample POV Video</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -2781,7 +2789,7 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
               </li>
             </ol>
 
-            {/* Actions: Copy Link + Escape Hatch to Laptop Webcam */}
+            {/* Actions: Copy Mobile Link or Test Sample POV Video (Laptop Webcams Disabled) */}
             <div className="mt-4 space-y-2">
               <button
                 type="button"
@@ -2801,30 +2809,17 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                 )}
               </button>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMobileQrModal(false);
-                    setInputMode("camera");
-                  }}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
-                >
-                  <Camera className="h-3.5 w-3.5 shrink-0" />
-                  <span>Use Laptop Webcam</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMobileQrModal(false);
-                    setInputMode("demo");
-                  }}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
-                >
-                  <Film className="h-3.5 w-3.5 shrink-0" />
-                  <span>Sample POV Video</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMobileQrModal(false);
+                  setInputMode("demo");
+                }}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+              >
+                <Film className="h-3.5 w-3.5 shrink-0" />
+                <span>Continue with Sample POV Video</span>
+              </button>
             </div>
           </div>
         </div>
