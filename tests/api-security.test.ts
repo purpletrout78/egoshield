@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { toFunctionSelector } from "viem";
 
 import {
   buildLabApproveAuthMessage,
@@ -1914,4 +1915,237 @@ test("24. POST /api/relayer-withdraw/reconcile enforces ECDSA auth & ownership +
     })
   );
   assert.equal(labAOwnerRes.status, 503);
+});
+
+test("25. Endpoint-level concurrent POST /api/labs/approve-clip race: two simultaneous Lab approvals for the same submission block the second with 409 via durable settlement lock", async () => {
+  const contrib = await generateShieldedKeyring();
+  const created = await createSignedSubmission(contrib);
+  assert.equal(created.response.status, 201);
+  const subId = created.payload.id;
+
+  const lab = await registerFreshLabOperator({ labAlias: "Confidential Lab #04" });
+  assert.equal(lab.response.status, 201);
+
+  const ts = Date.now();
+  const sig = await signCanonicalPayload(
+    buildLabApproveAuthMessage({
+      submissionId: subId,
+      labKeyId: lab.labKeyId,
+      authTimestamp: ts,
+    }),
+    lab.authPrivateKeyJwk
+  );
+
+  // Use a synthetic dummy key + intercepted BSC RPC so BOTH simultaneous HTTP requests reach the durable lock
+  process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY = `0x${"11".repeat(32)}`;
+  const originalFetch = globalThis.fetch;
+  let rpcCallsObserved = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    if (
+      url.includes("127.0.0.1") ||
+      url.includes("bnbchain.org") ||
+      url.includes("publicnode.com")
+    ) {
+      rpcCallsObserved += 1;
+      // Hold lock for 100ms during pre-broadcast RPC check so the simultaneous second HTTP request collides
+      await new Promise((r) => setTimeout(r, 100));
+      throw new TypeError("simulated pre-broadcast RPC error");
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const [res1, res2] = await Promise.all([
+      labApproveRoute.POST(
+        makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
+          submissionId: subId,
+          labKeyId: lab.labKeyId,
+          authTimestamp: ts,
+          labSignatureBase64: sig,
+        })
+      ),
+      labApproveRoute.POST(
+        makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
+          submissionId: subId,
+          labKeyId: lab.labKeyId,
+          authTimestamp: ts,
+          labSignatureBase64: sig,
+        })
+      ),
+    ]);
+
+    const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+    const bodies = await Promise.all([
+      res1.json() as Promise<{ ok?: boolean; error?: string }>,
+      res2.json() as Promise<{ ok?: boolean; error?: string }>,
+    ]);
+
+    // Exactly ONE request receives 409 Conflict from the durable settlement lock; the other reaches RPC (500)
+    assert.deepEqual(statuses, [409, 500]);
+    const conflictBody = res1.status === 409 ? bodies[0] : bodies[1];
+    assert.match(conflictBody.error ?? "", /already locked/i);
+
+    // Only the single winner touched BSC RPC (primary + fallback transport for 1 request, never 2 concurrent locks)
+    assert.ok(rpcCallsObserved >= 1);
+
+    // Pre-broadcast lock must be cleanly released in finally after simulated pre-broadcast RPC failure
+    assert.equal(await readSettlementLock(subId), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY;
+  }
+});
+
+test("26. Endpoint-level concurrent POST /api/relayer-withdraw race: overlapping [R1, R2] vs [R1] HTTP requests block the second with 409 via durable withdrawal lock", async () => {
+  const contrib = await generateShieldedKeyring();
+  await createSignedSubmission(contrib);
+
+  const wallet = "0x6666666666666666666666666666666666666666";
+  const r1 = buildSettlementReceipt({
+    id: `rcpt_http_race_1_${randomHex(4)}`,
+    recipientPayAddress: contrib.payAddress,
+    totalAmountUsd: 0.55,
+    totalAmountBnb: 0.000887,
+  });
+  const r2 = buildSettlementReceipt({
+    id: `rcpt_http_race_2_${randomHex(4)}`,
+    recipientPayAddress: contrib.payAddress,
+    totalAmountUsd: 0.62,
+    totalAmountBnb: 0.001,
+  });
+  await addServerReceipt(r1);
+  await addServerReceipt(r2);
+
+  const ts = Date.now();
+  const sigBatch = await signCanonicalPayload(
+    buildWithdrawAuthMessage({
+      recipientWalletAddress: wallet,
+      sourcePayAddress: contrib.payAddress,
+      receiptIds: [r1.id, r2.id],
+      authTimestamp: ts,
+    }),
+    contrib.authPrivateKeyJwk!
+  );
+  const sigSingle = await signCanonicalPayload(
+    buildWithdrawAuthMessage({
+      recipientWalletAddress: wallet,
+      sourcePayAddress: contrib.payAddress,
+      receiptIds: [r1.id],
+      authTimestamp: ts,
+    }),
+    contrib.authPrivateKeyJwk!
+  );
+
+  const isNullifierUsedSelector = toFunctionSelector(
+    "function isNullifierUsed(bytes32) view returns (bool)"
+  ).toLowerCase();
+
+  process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY = `0x${"22".repeat(32)}`;
+  const originalFetch = globalThis.fetch;
+
+  const handleSingleRpc = async (rpcReq: {
+    id?: unknown;
+    method?: string;
+    params?: Array<{ data?: string }>;
+  }) => {
+    const method = rpcReq.method ?? "";
+    if (method === "eth_call") {
+      const data = String(rpcReq.params?.[0]?.data ?? "").toLowerCase();
+      if (data.startsWith(isNullifierUsedSelector)) {
+        // Settlement nullifier burned on-chain -> both requests pass entitlement check
+        return {
+          jsonrpc: "2.0",
+          id: rpcReq.id,
+          result: `0x${"0".repeat(63)}1`,
+        };
+      }
+      // Post-reservation isWithdrawalNullifierUsed check: hold 100ms so concurrent request collides on lock
+      await new Promise((r) => setTimeout(r, 100));
+      return {
+        jsonrpc: "2.0",
+        id: rpcReq.id,
+        result: `0x${"0".repeat(64)}`,
+      };
+    }
+    if (method === "eth_getBalance") {
+      // Return 0 escrow balance after 100ms so winner fails closed (503) pre-broadcast and cleans up locks
+      await new Promise((r) => setTimeout(r, 100));
+      return { jsonrpc: "2.0", id: rpcReq.id, result: "0x0" };
+    }
+    return { jsonrpc: "2.0", id: rpcReq.id, result: "0x61" };
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    if (
+      url.includes("127.0.0.1") ||
+      url.includes("bnbchain.org") ||
+      url.includes("publicnode.com")
+    ) {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as
+        | { id?: unknown; method?: string; params?: Array<{ data?: string }> }
+        | Array<{ id?: unknown; method?: string; params?: Array<{ data?: string }> }>;
+      const responsePayload = Array.isArray(parsed)
+        ? await Promise.all(parsed.map((item) => handleSingleRpc(item)))
+        : await handleSingleRpc(parsed);
+      return new Response(JSON.stringify(responsePayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const [resBatch, resSingle] = await Promise.all([
+      relayerWithdrawRoute.POST(
+        makeJsonRequest("http://localhost/api/relayer-withdraw", "POST", {
+          recipientWalletAddress: wallet,
+          sourcePayAddress: contrib.payAddress,
+          receiptIds: [r1.id, r2.id],
+          authTimestamp: ts,
+          authSignatureBase64: sigBatch,
+        })
+      ),
+      relayerWithdrawRoute.POST(
+        makeJsonRequest("http://localhost/api/relayer-withdraw", "POST", {
+          recipientWalletAddress: wallet,
+          sourcePayAddress: contrib.payAddress,
+          receiptIds: [r1.id],
+          authTimestamp: ts,
+          authSignatureBase64: sigSingle,
+        })
+      ),
+    ]);
+
+    const statuses = [resBatch.status, resSingle.status].sort((a, b) => a - b);
+    const bodies = await Promise.all([
+      resBatch.json() as Promise<{ ok?: boolean; error?: string }>,
+      resSingle.json() as Promise<{ ok?: boolean; error?: string }>,
+    ]);
+
+    // Exactly ONE overlapping HTTP withdrawal receives 409 Conflict from the durable receipt lock;
+    // the winner reaches the pre-broadcast escrow solvency check (503) and releases pre-broadcast locks cleanly.
+    assert.deepEqual(statuses, [409, 503]);
+    const conflictBody = resBatch.status === 409 ? bodies[0] : bodies[1];
+    assert.match(conflictBody.error ?? "", /already reserved or withdrawn/i);
+
+    assert.equal(await readWithdrawalLock(r1.id), null);
+    assert.equal(await readWithdrawalLock(r2.id), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY;
+  }
 });

@@ -99,18 +99,18 @@ Clone the repository and run these five commands to independently verify the sma
 # 1. Install dependencies
 npm install
 
-# 2. Run the full automated test suite (62 tests across 4 suites)
+# 2. Run the full automated test suite (64 tests across 4 suites — also verified in GitHub Actions CI)
 #    - tests/egoshield-pool-evm.test.mjs  (16 EthereumJS EVM tests: escrow custody, onlyOperator,
 #                                          nonReentrant, nullifier replay defense, unshieldPayout)
 #    - tests/crypto-fair-exchange.test.ts (12 WebCrypto + RSA-OAEP-256 + AnomaPay SDK v2 tests:
 #                                          AES-256-GCM tamper checks, key redaction, CRC32 & receipt checks)
 #    - tests/nym-privacy-audit.test.ts    (10 static & runtime checks: zero IP headers in API routes,
 #                                          zero direct browser BSC-RPC/VLM leaks, zero font/analytics leaks)
-#    - tests/api-security.test.ts         (24 adversarial authorization, concurrency & recovery tests:
+#    - tests/api-security.test.ts         (26 adversarial authorization, HTTP concurrency & recovery tests:
 #                                          zero hardcoded Lab private keys in git, multi-Lab registration & bounty isolation,
 #                                          ECDSA P-256 auth, 403 mutation locks, 402/403/503 key gates, bilateral Fair-Exchange 403,
-#                                          distributed settlement & withdrawal lock races, deterministic nullifiers,
-#                                          abandoned lock reconciliation, atomic concurrent daily quota cap defense & private Blob guards)
+#                                          HTTP-level concurrent POST /api/labs/approve-clip & /api/relayer-withdraw lock races,
+#                                          deterministic nullifiers, abandoned lock reconciliation, atomic daily quota & private Blob guards)
 npm test
 
 # 3. Verify strict TypeScript types, Next.js 15 App Router build & WASM bundling

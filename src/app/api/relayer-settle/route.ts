@@ -56,8 +56,6 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store",
 } as const;
 
-const inFlightSettlementSubmissionIds = new Set<string>();
-
 function sha256(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex");
 }
@@ -210,7 +208,6 @@ export async function POST(request: Request) {
   }
   const authTimestamp = body.authTimestamp as number;
 
-  let acquiredLock = false;
   let durableSettlementId: string | null = null;
   let durableReservedIds: string[] = [];
   let broadcastStarted = false;
@@ -328,24 +325,6 @@ export async function POST(request: Request) {
         { status: 503, headers: NO_STORE_HEADERS }
       );
     }
-
-    for (const id of submissionIds) {
-      if (inFlightSettlementSubmissionIds.has(id)) {
-        return NextResponse.json(
-          {
-            ok: false,
-            configured: true,
-            contractAddress: EGOSHIELD_POOL_ADDRESS,
-            error: `Settlement for submission '${id}' is already in progress.`,
-          },
-          { status: 409, headers: NO_STORE_HEADERS }
-        );
-      }
-    }
-    for (const id of submissionIds) {
-      inFlightSettlementSubmissionIds.add(id);
-    }
-    acquiredLock = true;
 
     // 100% Server-Authoritative Pricing & Commitment Derivation
     let sumUsd = 0;
@@ -598,11 +577,6 @@ export async function POST(request: Request) {
   } finally {
     if (!broadcastStarted && durableSettlementId && durableReservedIds.length > 0) {
       await releaseSettlementReservations(durableReservedIds, durableSettlementId);
-    }
-    if (acquiredLock) {
-      for (const id of submissionIds) {
-        inFlightSettlementSubmissionIds.delete(id);
-      }
     }
   }
 }

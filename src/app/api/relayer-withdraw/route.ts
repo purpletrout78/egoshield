@@ -65,8 +65,6 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store",
 } as const;
 
-const inFlightReceiptIds = new Set<string>();
-
 function createBscTransport(timeoutMs: number) {
   const transports = [http(PRIMARY_BSC_TESTNET_RPC, { timeout: timeoutMs })];
   if (PRIMARY_BSC_TESTNET_RPC !== FALLBACK_BSC_TESTNET_RPC) {
@@ -311,7 +309,6 @@ export async function POST(request: Request) {
   }
   const authTimestamp = body.authTimestamp as number;
 
-  let acquiredLock = false;
   let durableWithdrawalId: string | null = null;
   let durableReservedIds: string[] = [];
   let reservedQuotaDateKey: string | null = null;
@@ -338,24 +335,6 @@ export async function POST(request: Request) {
         { status: 401, headers: NO_STORE_HEADERS }
       );
     }
-
-    // Atomic In-Flight Lock per receiptId
-    for (const rid of sortedReceiptIds) {
-      if (inFlightReceiptIds.has(rid)) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "A withdrawal involving one or more of these receipts is already in progress.",
-          },
-          { status: 409, headers: NO_STORE_HEADERS }
-        );
-      }
-    }
-    for (const rid of sortedReceiptIds) {
-      inFlightReceiptIds.add(rid);
-    }
-    acquiredLock = true;
 
     // Server Receipt Verification & Double-Withdraw Prevention
     const [receipts, alreadyWithdrawn] = await Promise.all([
@@ -766,11 +745,6 @@ export async function POST(request: Request) {
           durableReservedIds,
           durableWithdrawalId
         );
-      }
-    }
-    if (acquiredLock) {
-      for (const rid of sortedReceiptIds) {
-        inFlightReceiptIds.delete(rid);
       }
     }
   }
