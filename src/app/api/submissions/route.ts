@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sanitizeSubmissionForClient } from "@/lib/lab-keys";
 import {
   addServerSubmission,
   getStorageMode,
@@ -55,10 +56,13 @@ function isSubmissionRecord(raw: unknown): raw is SubmissionRecord {
 export async function GET() {
   try {
     const submissions = await readServerSubmissions();
-    return NextResponse.json({
-      submissions,
-      storageMode: getStorageMode(),
-    });
+    return NextResponse.json(
+      {
+        submissions: submissions.map(sanitizeSubmissionForClient),
+        storageMode: getStorageMode(),
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : "Failed to load submissions.";
@@ -88,10 +92,10 @@ export async function POST(request: Request) {
     const submissions = await addServerSubmission(rawBody);
     return NextResponse.json(
       {
-        submissions,
+        submissions: submissions.map(sanitizeSubmissionForClient),
         storageMode: getStorageMode(),
       },
-      { status: 201 }
+      { status: 201, headers: { "Cache-Control": "no-store" } }
     );
   } catch (err: unknown) {
     const message =
@@ -140,10 +144,13 @@ export async function PATCH(request: Request) {
       submissionIds,
       receiptId
     );
-    return NextResponse.json({
-      submissions,
-      storageMode: getStorageMode(),
-    });
+    return NextResponse.json(
+      {
+        submissions: submissions.map(sanitizeSubmissionForClient),
+        storageMode: getStorageMode(),
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : "Failed to update submissions.";

@@ -2,9 +2,7 @@
 
 export const EGOSHIELD_POOL_CHAIN_ID = 97 as const;
 
-const DEFAULT_POOL_ADDRESS =
-  "0xcf66f9f269f7489bc45046e620b71de8a7ee3de8" as `0x${string}`;
-
+const DEFAULT_POOL_ADDRESS = "0xd2cce02ad04a9f47bd588935a2b976e90a8592e6" as `0x${string}`;
 const ENV_POOL_ADDRESS = process.env.NEXT_PUBLIC_EGOSHIELD_POOL_ADDRESS?.trim();
 
 export const EGOSHIELD_POOL_ADDRESS: `0x${string}` =
@@ -12,9 +10,9 @@ export const EGOSHIELD_POOL_ADDRESS: `0x${string}` =
     ? (ENV_POOL_ADDRESS as `0x${string}`)
     : DEFAULT_POOL_ADDRESS;
 
-export const EGOSHIELD_POOL_DEPLOY_TX = "0x058af3f98db4812162a95a98db1cada887c10486337121162f7fc57ce3eb51eb" as `0x${string}`;
+export const EGOSHIELD_POOL_DEPLOY_TX = "0x3c4d0562a90ff991a0bbf450e34f7c28cfa0dd977b06652f23173dde9077643d" as `0x${string}`;
 
-export const EGOSHIELD_POOL_DEPLOY_BLOCK = 151582684 as const;
+export const EGOSHIELD_POOL_DEPLOY_BLOCK = 151632337 as const;
 
 export const EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES: Record<
   string,
@@ -23,25 +21,29 @@ export const EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES: Record<
     commitment: `0x${string}`;
     escrowTxHash: `0x${string}`;
     blockNumber: number;
+    escrowWei: string;
   }
 > = {
   "task_laundry_01": {
     "bountyIdBytes32": "0x637affac9fca6624d01c1ea6add122d179bf848d75a2e69497d2618ec08ff9e5",
     "commitment": "0x4e231086c20649f1d793efa1d545ab35e52c0b4192bb89cf1dc754b84bc8b85d",
-    "escrowTxHash": "0xc85241dee14d75b8c33065c3fd817bbc0c6441ec7d174709d598b4049a1edbcf",
-    "blockNumber": 151582695
+    "escrowTxHash": "0x1c22da9d3a5f68a00c6757434aee8d41dfaab1198694b8534494f24fe4f84367",
+    "blockNumber": 151632347,
+    "escrowWei": "2000000000000000"
   },
   "task_dishwashing_02": {
     "bountyIdBytes32": "0x0f00740324b2f6353dfda3d5b7e8d701b6bbff1d2827bf570d76db66e094d4bd",
     "commitment": "0xa22cc1da6ddfce96509e8881e65d4cf9c5a8a42703c77b614d94c4594386e425",
-    "escrowTxHash": "0x36b975304e9565eda82ee8076640338be87a643bf38001852aed5fed75eb8dd5",
-    "blockNumber": 151582706
+    "escrowTxHash": "0xc77c4ad7e33bc707c42b5202630d6efd24d00e0caceb799607673713670a2816",
+    "blockNumber": 151632358,
+    "escrowWei": "2000000000000000"
   },
   "task_workbench_04": {
     "bountyIdBytes32": "0xd42ec287fbd55910bab5a3049618e0e1dcee9f4439ebf1c9c4662b3ae8099629",
     "commitment": "0x6354778d15efe3b744e806dfb4b0dca1a16dea69cb687b1fb3fbd4b8e34fa9a4",
-    "escrowTxHash": "0x18ad21b1344b6381c82b10f170aeeacae3f9e1368d3304509df7fb98be98b3a1",
-    "blockNumber": 151582717
+    "escrowTxHash": "0xaff89b0a86403596d3b44e86f0aea836d6b214ed64eed7e6466f97b5bfeca178",
+    "blockNumber": 151632368,
+    "escrowWei": "2000000000000000"
   }
 };
 
@@ -58,12 +60,52 @@ export const EGOSHIELD_POOL_ABI = [
   },
   {
     "inputs": [],
+    "name": "BountyNotFound",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InsufficientEscrow",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InvalidClipCount",
     "type": "error"
   },
   {
     "inputs": [],
+    "name": "InvalidRecipient",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "NullifierAlreadyUsed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ReentrancyBlocked",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "TransferFailed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "Unauthorized",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "WithdrawalNullifierAlreadyUsed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ZeroAmount",
     "type": "error"
   },
   {
@@ -75,6 +117,43 @@ export const EGOSHIELD_POOL_ABI = [
     "inputs": [],
     "name": "ZeroNullifier",
     "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "bountyId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "funder",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amountWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "totalBountyEscrowWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "fundedAt",
+        "type": "uint64"
+      }
+    ],
+    "name": "BountyFunded",
+    "type": "event"
   },
   {
     "anonymous": false,
@@ -105,12 +184,43 @@ export const EGOSHIELD_POOL_ABI = [
       },
       {
         "indexed": false,
+        "internalType": "uint256",
+        "name": "escrowWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
         "internalType": "uint64",
         "name": "createdAt",
         "type": "uint64"
       }
     ],
     "name": "ConfidentialBountyRegistered",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "funder",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amountWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "fundedAt",
+        "type": "uint64"
+      }
+    ],
+    "name": "PoolFunded",
     "type": "event"
   },
   {
@@ -143,7 +253,7 @@ export const EGOSHIELD_POOL_ABI = [
       {
         "indexed": true,
         "internalType": "address",
-        "name": "submitter",
+        "name": "relayer",
         "type": "address"
       },
       {
@@ -154,6 +264,43 @@ export const EGOSHIELD_POOL_ABI = [
       }
     ],
     "name": "ShieldedPayoutSettled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "withdrawalNullifier",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amountWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "relayer",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "unshieldedAt",
+        "type": "uint64"
+      }
+    ],
+    "name": "ShieldedPayoutUnshielded",
     "type": "event"
   },
   {
@@ -182,6 +329,16 @@ export const EGOSHIELD_POOL_ABI = [
         "type": "uint32"
       },
       {
+        "internalType": "uint256",
+        "name": "escrowWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "disbursedWei",
+        "type": "uint256"
+      },
+      {
         "internalType": "uint64",
         "name": "createdAt",
         "type": "uint64"
@@ -190,6 +347,103 @@ export const EGOSHIELD_POOL_ABI = [
         "internalType": "bool",
         "name": "active",
         "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "bountyId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "fundBounty",
+    "outputs": [],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "bountyId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "getBounty",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bytes32",
+            "name": "commitment",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "uint64",
+            "name": "ratePerMinCents",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint32",
+            "name": "targetMinutes",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint256",
+            "name": "escrowWei",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "disbursedWei",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint64",
+            "name": "createdAt",
+            "type": "uint64"
+          },
+          {
+            "internalType": "bool",
+            "name": "active",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct EgoShieldPool.BountyRecord",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "getEscrowStats",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "contractBalanceWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "escrowedWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "releasedWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "withdrawalsCount",
+        "type": "uint256"
       }
     ],
     "stateMutability": "view",
@@ -295,7 +549,7 @@ export const EGOSHIELD_POOL_ABI = [
           },
           {
             "internalType": "address",
-            "name": "submitter",
+            "name": "relayer",
             "type": "address"
           }
         ],
@@ -316,6 +570,25 @@ export const EGOSHIELD_POOL_ABI = [
       }
     ],
     "name": "isNullifierUsed",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "withdrawalNullifier",
+        "type": "bytes32"
+      }
+    ],
+    "name": "isWithdrawalNullifierUsed",
     "outputs": [
       {
         "internalType": "bool",
@@ -364,7 +637,7 @@ export const EGOSHIELD_POOL_ABI = [
     ],
     "name": "registerBountyCommitment",
     "outputs": [],
-    "stateMutability": "nonpayable",
+    "stateMutability": "payable",
     "type": "function"
   },
   {
@@ -432,7 +705,7 @@ export const EGOSHIELD_POOL_ABI = [
       },
       {
         "internalType": "address",
-        "name": "submitter",
+        "name": "relayer",
         "type": "address"
       }
     ],
@@ -442,6 +715,32 @@ export const EGOSHIELD_POOL_ABI = [
   {
     "inputs": [],
     "name": "totalBounties",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "totalEscrowedWei",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "totalReleasedWei",
     "outputs": [
       {
         "internalType": "uint256",
@@ -479,6 +778,42 @@ export const EGOSHIELD_POOL_ABI = [
     "type": "function"
   },
   {
+    "inputs": [],
+    "name": "totalWithdrawals",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "withdrawalNullifier",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "address payable",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amountWei",
+        "type": "uint256"
+      }
+    ],
+    "name": "unshieldPayout",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
     "inputs": [
       {
         "internalType": "bytes32",
@@ -496,5 +831,28 @@ export const EGOSHIELD_POOL_ABI = [
     ],
     "stateMutability": "view",
     "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
+      }
+    ],
+    "name": "usedWithdrawalNullifiers",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "stateMutability": "payable",
+    "type": "receive"
   }
 ] as const;

@@ -74,6 +74,9 @@ export interface SubmissionRecord {
   encryptionIvHex: string;
   encryptionKeyFingerprint: string;
   wrappedKeyBase64?: string;
+  keyWrapAlgorithm?: "RSA-OAEP-256" | "legacy-raw";
+  keyEscrowed?: boolean;
+  labKeyFingerprint?: string;
   encryptedClipUrl?: string;
   clipMimeType?: string;
   privacyChecklist: PrivacyChecklist;
@@ -153,6 +156,7 @@ export interface OnChainSettlementEntry {
   clipCount: number;
   settledAt: number;
   submitter: string;
+  relayer?: string;
 }
 
 export interface OnChainPoolStats {
@@ -163,6 +167,10 @@ export interface OnChainPoolStats {
   totalBounties: number;
   totalSettlements: number;
   totalSettledClips: number;
+  escrowBalanceBnb?: string;
+  totalEscrowedBnb?: string;
+  totalReleasedBnb?: string;
+  totalWithdrawals?: number;
   recentSettlements: OnChainSettlementEntry[];
   fetchedAt: string;
   rpcHealthy: boolean;

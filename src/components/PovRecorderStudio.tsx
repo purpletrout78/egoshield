@@ -48,6 +48,7 @@ import {
   evaluateHardwareTier,
   type HardwareCapabilities,
 } from "@/lib/hardware-tier";
+import { wrapAesKeyWithLabPublicKey } from "@/lib/lab-keys";
 import {
   connectNymMixnet,
   getNymClientInfo,
@@ -1386,6 +1387,13 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
           : `Flagged: ${failedReasons.join("; ")}.`,
       };
 
+      setSubmitStepLabel(
+        "Wrapping AES-256 key with Lab RSA-OAEP-256 public key..."
+      );
+      const wrappedKey = await wrapAesKeyWithLabPublicKey(
+        encryptionResult.rawKeyBase64
+      );
+
       const record: SubmissionRecord = {
         id: submissionId,
         taskId: task.id,
@@ -1400,7 +1408,10 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         contentCommitmentSha256: encryptionResult.contentCommitmentSha256,
         encryptionIvHex: encryptionResult.encryptionIvHex,
         encryptionKeyFingerprint: encryptionResult.encryptionKeyFingerprint,
-        wrappedKeyBase64: encryptionResult.rawKeyBase64,
+        wrappedKeyBase64: wrappedKey.wrappedKeyBase64,
+        keyWrapAlgorithm: wrappedKey.algorithm,
+        labKeyFingerprint: wrappedKey.labKeyFingerprint,
+        keyEscrowed: true,
         encryptedClipUrl,
         clipMimeType: recordedMimeTypeRef.current || recordedMimeType,
         privacyChecklist,
@@ -1413,7 +1424,18 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
 
       setSubmitStepLabel("Syncing commitment to shared payroll...");
       await submitRecordToBackend(record);
-      setSubmittedRecord(record);
+      const sanitizedLocalRecord: SubmissionRecord = {
+        ...record,
+        wrappedKeyBase64: undefined,
+        keyEscrowed: true,
+      };
+      setSubmittedRecord(sanitizedLocalRecord);
+    } catch (err) {
+      setEncryptionError(
+        err instanceof Error
+          ? err.message
+          : "Failed to wrap AES-256 key or submit encrypted clip."
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -1708,6 +1730,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     keyFingerprint: string;
     encryptedSizeBytes: number;
     submissionId?: string;
+    keyWrapAlgorithm?: SubmissionRecord["keyWrapAlgorithm"];
+    labKeyFingerprint?: string;
     nymRouting?: SubmissionRecord["nymRouting"];
   }) => {
     const gatewayToDisplay =
@@ -1767,6 +1791,15 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
             <div className="min-w-0 truncate" title={proof.keyFingerprint}>
               <span className="text-zinc-500">Key Fingerprint: </span>
               <span>{proof.keyFingerprint}</span>
+            </div>
+            <div className="min-w-0 truncate">
+              <span className="text-zinc-500">Key Wrap Custody: </span>
+              <span className="text-emerald-300">
+                {proof.keyWrapAlgorithm ?? "RSA-OAEP-256"}
+                {proof.labKeyFingerprint
+                  ? ` · Lab Key ${proof.labKeyFingerprint}`
+                  : " (2048-bit Lab PubKey)"}
+              </span>
             </div>
 
             <div className="space-y-1 border-t border-zinc-800/80 pt-2">
@@ -2664,6 +2697,12 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                             {submittedRecord.aiVerification.confidence}%
                           </span>
                         )}
+                        {submittedRecord.keyWrapAlgorithm === "RSA-OAEP-256" && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-300">
+                            <Lock className="h-3 w-3 shrink-0" />
+                            RSA-OAEP-256 Wrapped
+                          </span>
+                        )}
                         {submittedRecord.nymRouting?.zeroIpStored !== false && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-medium text-emerald-300">
                             <ShieldCheck className="h-3 w-3 shrink-0" />
@@ -2681,6 +2720,8 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
                     ivHex: submittedRecord.encryptionIvHex,
                     keyFingerprint: submittedRecord.encryptionKeyFingerprint,
                     encryptedSizeBytes: submittedRecord.encryptedSizeBytes,
+                    keyWrapAlgorithm: submittedRecord.keyWrapAlgorithm,
+                    labKeyFingerprint: submittedRecord.labKeyFingerprint,
                     nymRouting: submittedRecord.nymRouting,
                   })}
 

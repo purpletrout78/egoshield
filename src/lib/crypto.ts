@@ -26,7 +26,7 @@ function bytesToHex(bytes: Uint8Array): string {
   return hex;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -53,7 +53,7 @@ function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
   const trimmed = base64.trim();
   if (!trimmed) {
     throw new Error("Empty base64 key provided for decryption.");

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createPublicClient, fallback, http } from "viem";
+import { createPublicClient, fallback, formatEther, http } from "viem";
 import { bscTestnet } from "viem/chains";
 import {
   EGOSHIELD_POOL_ABI,
@@ -20,6 +20,19 @@ const PRIMARY_BSC_TESTNET_RPC =
   "https://data-seed-prebsc-1-s1.bnbchain.org:8545";
 
 const FALLBACK_BSC_TESTNET_RPC = "https://bsc-testnet-rpc.publicnode.com";
+const ZERO_ADDRESS: `0x${string}` = "0x0000000000000000000000000000000000000000";
+
+type ChainStateSettlementEntry = OnChainSettlementEntry & {
+  relayer: string;
+};
+
+type ChainStatePoolStatsResponse = OnChainPoolStats & {
+  recentSettlements: ChainStateSettlementEntry[];
+  escrowBalanceBnb: string;
+  totalEscrowedBnb: string;
+  totalReleasedBnb: string;
+  totalWithdrawals: number;
+};
 
 function createBscPublicClient() {
   const transports = [http(PRIMARY_BSC_TESTNET_RPC, { timeout: 10_000 })];
@@ -40,21 +53,28 @@ function normalizeBytes32(value: string): `0x${string}` | null {
   return `0x${stripped}`;
 }
 
+function formatBnbFromWei(wei: bigint): string {
+  return Number(formatEther(wei)).toFixed(6);
+}
+
 function mapSettlementRecord(raw: {
   poolCommitment: `0x${string}`;
   nullifierHash: `0x${string}`;
   contentRoot: `0x${string}`;
   clipCount: number;
   settledAt: bigint;
-  submitter: `0x${string}`;
-}): OnChainSettlementEntry {
+  relayer?: `0x${string}`;
+  submitter?: `0x${string}`;
+}): ChainStateSettlementEntry {
+  const relayerAddress = raw.relayer ?? raw.submitter ?? ZERO_ADDRESS;
   return {
     nullifierHash: raw.nullifierHash,
     poolCommitment: raw.poolCommitment,
     contentRoot: raw.contentRoot,
     clipCount: Number(raw.clipCount),
     settledAt: Number(raw.settledAt),
-    submitter: raw.submitter,
+    submitter: relayerAddress,
+    relayer: relayerAddress,
   };
 }
 
@@ -111,7 +131,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const [poolStats, recentNullifiers] = await Promise.all([
+    const [poolStats, recentNullifiers, escrowStats] = await Promise.all([
       publicClient.readContract({
         address: EGOSHIELD_POOL_ADDRESS,
         abi: EGOSHIELD_POOL_ABI,
@@ -123,6 +143,13 @@ export async function GET(request: Request) {
         functionName: "getRecentSettlementNullifiers",
         args: [BigInt(10)],
       }),
+      publicClient
+        .readContract({
+          address: EGOSHIELD_POOL_ADDRESS,
+          abi: EGOSHIELD_POOL_ABI,
+          functionName: "getEscrowStats",
+        })
+        .catch(() => null),
     ]);
 
     const settlementRecords = await Promise.all(
@@ -136,13 +163,19 @@ export async function GET(request: Request) {
       )
     );
 
-    const recentSettlements: OnChainSettlementEntry[] = settlementRecords
+    const recentSettlements: ChainStateSettlementEntry[] = settlementRecords
       .map(mapSettlementRecord)
       .filter((entry) => entry.settledAt > 0 || entry.clipCount > 0);
 
     const [bountiesCount, settlementsCount, clipsCount] = poolStats;
+    const [
+      contractBalanceWei,
+      escrowedWei,
+      releasedWei,
+      withdrawalsCount,
+    ] = escrowStats ?? [BigInt(0), BigInt(0), BigInt(0), BigInt(0)];
 
-    const responseBody: OnChainPoolStats = {
+    const responseBody: ChainStatePoolStatsResponse = {
       contractAddress: EGOSHIELD_POOL_ADDRESS,
       deployTxHash: EGOSHIELD_POOL_DEPLOY_TX,
       chainId: EGOSHIELD_POOL_CHAIN_ID,
@@ -150,6 +183,10 @@ export async function GET(request: Request) {
       totalBounties: Number(bountiesCount),
       totalSettlements: Number(settlementsCount),
       totalSettledClips: Number(clipsCount),
+      escrowBalanceBnb: formatBnbFromWei(contractBalanceWei),
+      totalEscrowedBnb: formatBnbFromWei(escrowedWei),
+      totalReleasedBnb: formatBnbFromWei(releasedWei),
+      totalWithdrawals: Number(withdrawalsCount),
       recentSettlements,
       fetchedAt: new Date().toISOString(),
       rpcHealthy: true,
@@ -157,7 +194,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json(responseBody);
   } catch {
-    const fallbackBody: OnChainPoolStats = {
+    const fallbackBody: ChainStatePoolStatsResponse = {
       contractAddress: EGOSHIELD_POOL_ADDRESS,
       deployTxHash: EGOSHIELD_POOL_DEPLOY_TX,
       chainId: EGOSHIELD_POOL_CHAIN_ID,
@@ -165,6 +202,10 @@ export async function GET(request: Request) {
       totalBounties: 0,
       totalSettlements: 0,
       totalSettledClips: 0,
+      escrowBalanceBnb: "0.000000",
+      totalEscrowedBnb: "0.000000",
+      totalReleasedBnb: "0.000000",
+      totalWithdrawals: 0,
       recentSettlements: [],
       fetchedAt: new Date().toISOString(),
       rpcHealthy: false,

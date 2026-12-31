@@ -6,6 +6,7 @@ import {
   fallback,
   http,
   keccak256,
+  parseEther,
   toBytes,
   type Hex,
 } from "viem";
@@ -266,6 +267,14 @@ export async function POST(request: Request) {
           Math.max(1, Math.round(parsed.data.targetMinutes))
         );
 
+        const relayerBalanceWei = await publicClient.getBalance({
+          address: account.address,
+        });
+        const escrowDepositWei =
+          relayerBalanceWei > parseEther("0.003")
+            ? parseEther("0.0005")
+            : BigInt(0);
+
         const txHash = await walletClient.writeContract({
           address: EGOSHIELD_POOL_ADDRESS,
           abi: EGOSHIELD_POOL_ABI,
@@ -276,6 +285,7 @@ export async function POST(request: Request) {
             rateCents,
             targetMinutesUint32,
           ],
+          value: escrowDepositWei,
         });
 
         const receipt = await publicClient.waitForTransactionReceipt({

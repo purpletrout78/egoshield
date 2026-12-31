@@ -28,6 +28,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { decryptVideoBlob } from "@/lib/crypto";
+import { unwrapAesKeyWithLabPrivateKey } from "@/lib/lab-keys";
 import {
   addReceipt,
   createTaskOnBackend,
@@ -70,6 +71,26 @@ interface ApproveClipResponse {
 interface ApprovalSettlementInfo {
   receipt?: SettlementReceipt;
   explorerUrl?: string;
+}
+
+interface ClipKeyReleaseResponse {
+  ok?: boolean;
+  locked?: boolean;
+  onChainVerified?: boolean;
+  submissionId?: string;
+  wrappedKeyBase64?: string;
+  keyWrapAlgorithm?: "RSA-OAEP-256" | "legacy-raw";
+  labKeyFingerprint?: string;
+  encryptionIvHex?: string;
+  encryptionKeyFingerprint?: string;
+  clipMimeType?: string;
+  error?: string;
+}
+
+interface ReleasedKeyMetadata {
+  algorithm: "RSA-OAEP-256" | "legacy-raw";
+  onChainVerified: boolean;
+  labKeyFingerprint?: string;
 }
 
 function formatBytes(bytes: number): string {
@@ -216,6 +237,8 @@ export default function LabsPage() {
   const [decryptedVideoUrl, setDecryptedVideoUrl] = useState<string | null>(
     null
   );
+  const [releasedKeyMeta, setReleasedKeyMeta] =
+    useState<ReleasedKeyMetadata | null>(null);
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [manifestExportedId, setManifestExportedId] = useState<string | null>(
     null
@@ -358,6 +381,7 @@ export default function LabsPage() {
     }
     setDecryptedBlob(null);
     setDecryptedVideoUrl(null);
+    setReleasedKeyMeta(null);
     setDecryptError(null);
     setIsDecrypting(false);
     setIsDownloadingDecrypted(false);
@@ -373,6 +397,7 @@ export default function LabsPage() {
     }
     setDecryptedBlob(null);
     setDecryptedVideoUrl(null);
+    setReleasedKeyMeta(null);
     setDecryptError(null);
     setIsDecrypting(false);
     setIsDownloadingDecrypted(false);
@@ -380,6 +405,84 @@ export default function LabsPage() {
     setIsApproving(false);
     setManifestExportedId(null);
     setInspectedSub(null);
+  };
+
+  const decryptSubmissionToBlob = async (
+    sub: SubmissionRecord
+  ): Promise<{ blob: Blob; keyMeta: ReleasedKeyMetadata }> => {
+    if (!sub.encryptedClipUrl) {
+      throw new Error(
+        "Encrypted payload URL is missing for this clip submission."
+      );
+    }
+
+    const keyResponse = await fetch(
+      `/api/clips/${encodeURIComponent(sub.id)}/key`,
+      { cache: "no-store" }
+    );
+
+    let keyData: ClipKeyReleaseResponse = {};
+    try {
+      keyData = (await keyResponse.json()) as ClipKeyReleaseResponse;
+    } catch {
+      keyData = {};
+    }
+
+    if (keyResponse.status === 402) {
+      throw new Error(
+        keyData.error ||
+          "Fair-Exchange Lock (HTTP 402): payment has not settled on EgoShieldPool yet. Approve & pay the contributor to unlock the decryption key."
+      );
+    }
+
+    if (keyResponse.status === 403) {
+      throw new Error(
+        keyData.error ||
+          "On-chain nullifier verification failed on EgoShieldPool (HTTP 403). Key release blocked."
+      );
+    }
+
+    if (!keyResponse.ok || !keyData.ok || !keyData.wrappedKeyBase64) {
+      throw new Error(
+        keyData.error ||
+          `Server-gated key release failed (HTTP ${keyResponse.status}).`
+      );
+    }
+
+    const algorithm: "RSA-OAEP-256" | "legacy-raw" =
+      keyData.keyWrapAlgorithm === "RSA-OAEP-256"
+        ? "RSA-OAEP-256"
+        : "legacy-raw";
+
+    const rawAesKeyBase64 =
+      algorithm === "RSA-OAEP-256"
+        ? await unwrapAesKeyWithLabPrivateKey(keyData.wrappedKeyBase64)
+        : keyData.wrappedKeyBase64;
+
+    const clipResponse = await fetch(sub.encryptedClipUrl, {
+      cache: "no-store",
+    });
+    if (!clipResponse.ok) {
+      throw new Error(
+        `Failed to download encrypted payload (HTTP ${clipResponse.status}).`
+      );
+    }
+    const encryptedBytes = await clipResponse.arrayBuffer();
+    const blob = await decryptVideoBlob(
+      encryptedBytes,
+      keyData.encryptionIvHex || sub.encryptionIvHex,
+      rawAesKeyBase64,
+      keyData.clipMimeType || sub.clipMimeType || "video/webm"
+    );
+
+    return {
+      blob,
+      keyMeta: {
+        algorithm,
+        onChainVerified: Boolean(keyData.onChainVerified),
+        labKeyFingerprint: keyData.labKeyFingerprint || sub.labKeyFingerprint,
+      },
+    };
   };
 
   const ensureDecryptedClip = async (
@@ -393,25 +496,7 @@ export default function LabsPage() {
       return { blob: decryptedBlob, url: decryptedVideoUrl };
     }
 
-    if (!sub.encryptedClipUrl || !sub.wrappedKeyBase64) {
-      throw new Error(
-        "Encrypted payload URL or wrapped AES-256-GCM session key is missing for this clip."
-      );
-    }
-
-    const response = await fetch(sub.encryptedClipUrl);
-    if (!response.ok) {
-      throw new Error(
-        `Failed to download encrypted payload (HTTP ${response.status}).`
-      );
-    }
-    const encryptedBytes = await response.arrayBuffer();
-    const blob = await decryptVideoBlob(
-      encryptedBytes,
-      sub.encryptionIvHex,
-      sub.wrappedKeyBase64,
-      sub.clipMimeType || "video/webm"
-    );
+    const { blob, keyMeta } = await decryptSubmissionToBlob(sub);
 
     if (decryptedVideoUrl) {
       URL.revokeObjectURL(decryptedVideoUrl);
@@ -419,6 +504,7 @@ export default function LabsPage() {
     const url = URL.createObjectURL(blob);
     setDecryptedBlob(blob);
     setDecryptedVideoUrl(url);
+    setReleasedKeyMeta(keyMeta);
     return { blob, url };
   };
 
@@ -426,7 +512,6 @@ export default function LabsPage() {
     if (
       sub.status !== "settled_privately" ||
       !sub.encryptedClipUrl ||
-      !sub.wrappedKeyBase64 ||
       isDecrypting ||
       isDownloadingDecrypted
     ) {
@@ -463,7 +548,6 @@ export default function LabsPage() {
     if (
       sub.status !== "settled_privately" ||
       !sub.encryptedClipUrl ||
-      !sub.wrappedKeyBase64 ||
       isDecrypting ||
       isDownloadingDecrypted
     ) {
@@ -570,8 +654,13 @@ export default function LabsPage() {
           new Date().toISOString(),
         encryptedClipUrl:
           payload.submission?.encryptedClipUrl ?? sub.encryptedClipUrl,
-        wrappedKeyBase64:
-          payload.submission?.wrappedKeyBase64 ?? sub.wrappedKeyBase64,
+        wrappedKeyBase64: undefined,
+        keyWrapAlgorithm:
+          payload.submission?.keyWrapAlgorithm ?? sub.keyWrapAlgorithm,
+        labKeyFingerprint:
+          payload.submission?.labKeyFingerprint ?? sub.labKeyFingerprint,
+        keyEscrowed:
+          payload.submission?.keyEscrowed ?? sub.keyEscrowed ?? true,
         aiVerification:
           payload.submission?.aiVerification ?? sub.aiVerification,
         nymRouting: payload.submission?.nymRouting ?? sub.nymRouting,
@@ -1698,6 +1787,26 @@ export default function LabsPage() {
                   </dd>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3">
+                <dt className="shrink-0 text-zinc-500">Key Custody Scheme</dt>
+                <dd className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                    <span>
+                      RSA-OAEP-256 Asymmetric Key Wrap · Server-Gated Fair
+                      Exchange
+                    </span>
+                  </span>
+                  {(inspectedSub.labKeyFingerprint ||
+                    releasedKeyMeta?.labKeyFingerprint) && (
+                    <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
+                      Lab PubKey{" "}
+                      {inspectedSub.labKeyFingerprint ||
+                        releasedKeyMeta?.labKeyFingerprint}
+                    </span>
+                  )}
+                </dd>
+              </div>
               <div className="border-t border-zinc-800 pt-3">
                 <dt className="text-zinc-500">QA Assessment</dt>
                 <dd className="mt-1 break-words text-zinc-300">
@@ -1802,15 +1911,28 @@ export default function LabsPage() {
                 <div className="space-y-4 rounded-xl border border-emerald-500/30 bg-zinc-900/70 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h4 className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                        <Unlock className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          AES-256-GCM Decryption &amp; Robotics Dataset Export
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                          <Unlock className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            AES-256-GCM Decryption &amp; Robotics Dataset Export
+                          </span>
+                        </h4>
+                        <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200">
+                          <Lock className="h-2.5 w-2.5 shrink-0" />
+                          <span>
+                            RSA-OAEP-256 Asymmetric Key Wrap · Server-Gated Fair
+                            Exchange
+                          </span>
                         </span>
-                      </h4>
-                      <p className="mt-0.5 text-xs text-zinc-400">
-                        Unwrap the contributor&apos;s session key in-browser,
-                        verify the clean face-redacted footage, and export
+                      </div>
+                      <p className="mt-1 text-xs text-zinc-400">
+                        Fetch the settlement-gated wrapped key from{" "}
+                        <code className="font-mono text-emerald-300">
+                          /api/clips/[id]/key
+                        </code>
+                        , unwrap it with the Lab&apos;s RSA-OAEP-256 private key
+                        in-browser, verify the face-redacted footage, and export
                         VLA/LeRobot-ready training files.
                       </p>
                     </div>
@@ -1824,8 +1946,7 @@ export default function LabsPage() {
                       disabled={
                         isDecrypting ||
                         isDownloadingDecrypted ||
-                        !inspectedSub.encryptedClipUrl ||
-                        !inspectedSub.wrappedKeyBase64
+                        !inspectedSub.encryptedClipUrl
                       }
                       onClick={() => void handleDecryptPreview(inspectedSub)}
                       className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
@@ -1833,7 +1954,7 @@ export default function LabsPage() {
                       {isDecrypting ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                          <span>Decrypting AES-256-GCM...</span>
+                          <span>Unwrapping RSA-OAEP &amp; Decrypting...</span>
                         </>
                       ) : (
                         <>
@@ -1853,8 +1974,7 @@ export default function LabsPage() {
                       disabled={
                         isDecrypting ||
                         isDownloadingDecrypted ||
-                        !inspectedSub.encryptedClipUrl ||
-                        !inspectedSub.wrappedKeyBase64
+                        !inspectedSub.encryptedClipUrl
                       }
                       onClick={() =>
                         void handleDownloadDecryptedVideo(inspectedSub)
@@ -1908,12 +2028,9 @@ export default function LabsPage() {
                     )}
                   </div>
 
-                  {(!inspectedSub.encryptedClipUrl ||
-                    !inspectedSub.wrappedKeyBase64) && (
+                  {!inspectedSub.encryptedClipUrl && (
                     <p className="font-mono text-[11px] text-zinc-500">
-                      {!inspectedSub.encryptedClipUrl
-                        ? "Encrypted clip blob URL is not attached to this record."
-                        : "Session key was not wrapped for this legacy submission."}
+                      Encrypted clip blob URL is not attached to this record.
                     </p>
                   )}
 
@@ -1930,7 +2047,14 @@ export default function LabsPage() {
                         <span className="inline-flex items-center gap-1.5">
                           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            Decrypted In-Browser (Face-Redacted · Audio-Free)
+                            Decrypted In-Browser (
+                            {releasedKeyMeta?.algorithm === "RSA-OAEP-256"
+                              ? "RSA-OAEP-256 Unwrapped"
+                              : "Legacy Key"}
+                            {releasedKeyMeta?.onChainVerified
+                              ? " · On-Chain Verified"
+                              : ""}
+                            {" · Face-Redacted · Audio-Free"})
                           </span>
                         </span>
                         <span className="text-zinc-500">

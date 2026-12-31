@@ -8,13 +8,40 @@ const solc = require("solc");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONTRACT_PATH = path.join(ROOT, "contracts", "EgoShieldPool.sol");
+const CONTRACT_TS_PATH = path.join(ROOT, "src", "lib", "egoshield-contract.ts");
 const STD_JSON_OUT = path.join(ROOT, "contracts", "EgoShieldPool.standard-input.json");
 
-const CHAIN_ID = 97;
-const CONTRACT_ADDRESS = "0xcf66f9f269f7489bc45046e620b71de8a7ee3de8";
-const DEPLOY_TX_HASH = "0x058af3f98db4812162a95a98db1cada887c10486337121162f7fc57ce3eb51eb";
+function loadDeployedContractMetadata() {
+  const tsSource = fs.readFileSync(CONTRACT_TS_PATH, "utf8");
+
+  const chainMatch = tsSource.match(/EGOSHIELD_POOL_CHAIN_ID\s*=\s*(\d+)/);
+  const addressMatch = tsSource.match(
+    /DEFAULT_POOL_ADDRESS\s*=\s*["'`](0x[0-9a-fA-F]{40})["'`]/
+  );
+  const deployTxMatch = tsSource.match(
+    /EGOSHIELD_POOL_DEPLOY_TX\s*=\s*["'`](0x[0-9a-fA-F]{64})["'`]/
+  );
+
+  if (!addressMatch) {
+    throw new Error(
+      `Could not parse DEFAULT_POOL_ADDRESS from ${CONTRACT_TS_PATH}`
+    );
+  }
+  if (!deployTxMatch) {
+    throw new Error(
+      `Could not parse EGOSHIELD_POOL_DEPLOY_TX from ${CONTRACT_TS_PATH}`
+    );
+  }
+
+  return {
+    chainId: chainMatch ? Number(chainMatch[1]) : 97,
+    contractAddress: addressMatch[1],
+    deployTxHash: deployTxMatch[1],
+  };
+}
 
 async function main() {
+  const { chainId, contractAddress, deployTxHash } = loadDeployedContractMetadata();
   const source = fs.readFileSync(CONTRACT_PATH, "utf8");
   const rawSolcVersion = solc.version(); // e.g. 0.9.0+commit.e1c1dafd.Emscripten.clang
   const compilerVersion = rawSolcVersion.replace(/\.Emscripten\.clang$/, "");
@@ -38,11 +65,16 @@ async function main() {
   fs.writeFileSync(STD_JSON_OUT, JSON.stringify(stdJsonInput, null, 2));
   console.log(`Saved Standard JSON Input to ${STD_JSON_OUT}`);
   console.log(`Local solc version: ${compilerVersion}`);
+  console.log(
+    `Loaded metadata from src/lib/egoshield-contract.ts: chain=${chainId}, address=${contractAddress}, deployTx=${deployTxHash}`
+  );
 
-  // 1. Try Sourcify v2 API (decentralized, zero API key, Chain 97)
-  console.log(`\nSubmitting to Sourcify v2 for Chain ${CHAIN_ID} (${CONTRACT_ADDRESS})...`);
+  // Submit to Sourcify v2 API (decentralized, zero API key, Chain 97)
+  console.log(
+    `\nSubmitting to Sourcify v2 for Chain ${chainId} (${contractAddress})...`
+  );
   const verifyRes = await fetch(
-    `https://sourcify.dev/server/v2/verify/${CHAIN_ID}/${CONTRACT_ADDRESS}`,
+    `https://sourcify.dev/server/v2/verify/${chainId}/${contractAddress}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -50,7 +82,7 @@ async function main() {
         stdJsonInput,
         compilerVersion,
         contractIdentifier: "EgoShieldPool.sol:EgoShieldPool",
-        creationTransactionHash: DEPLOY_TX_HASH,
+        creationTransactionHash: deployTxHash,
       }),
     }
   );
@@ -80,7 +112,7 @@ async function main() {
 
   // Check final contract verification status on Sourcify
   const checkRes = await fetch(
-    `https://sourcify.dev/server/v2/contract/${CHAIN_ID}/${CONTRACT_ADDRESS}`
+    `https://sourcify.dev/server/v2/contract/${chainId}/${contractAddress}`
   );
   console.log(`Sourcify lookup HTTP ${checkRes.status}:`, await checkRes.text());
 }

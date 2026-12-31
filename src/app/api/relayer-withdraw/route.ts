@@ -4,12 +4,19 @@ import {
   createPublicClient,
   createWalletClient,
   fallback,
+  formatEther,
   http,
+  keccak256,
   parseEther,
+  toBytes,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
+import {
+  EGOSHIELD_POOL_ABI,
+  EGOSHIELD_POOL_ADDRESS,
+} from "@/lib/egoshield-contract";
 import {
   addServerWithdrawal,
   getStorageMode,
@@ -29,6 +36,7 @@ const FALLBACK_BSC_TESTNET_RPC = "https://bsc-testnet-rpc.publicnode.com";
 const EVM_ADDRESS_REGEX = /^0x[0-9a-fA-F]{40}$/;
 const MAX_TESTNET_WITHDRAW_BNB = 0.005;
 const MIN_TESTNET_WITHDRAW_BNB = 0.00005;
+const MIN_TOPUP_GAS_BUFFER_WEI = parseEther("0.0005");
 
 function createBscTransport(timeoutMs: number) {
   const transports = [http(PRIMARY_BSC_TESTNET_RPC, { timeout: timeoutMs })];
@@ -54,6 +62,7 @@ interface RelayerWithdrawRequestBody {
   amountUsd?: unknown;
   sourcePayAddress?: unknown;
   receiptIds?: unknown;
+  withdrawalNonce?: unknown;
 }
 
 export async function GET() {
@@ -143,6 +152,25 @@ export async function POST(request: Request) {
     ).toFixed(6)
   );
 
+  const nonce =
+    typeof body.withdrawalNonce === "string" &&
+    body.withdrawalNonce.trim().length > 0
+      ? body.withdrawalNonce.trim()
+      : randomBytes(16).toString("hex");
+
+  const sortedReceiptIds = [...receiptIds].sort();
+  const withdrawalNullifier = keccak256(
+    toBytes(
+      JSON.stringify({
+        recipientWalletAddress: recipientWalletAddress.toLowerCase(),
+        sendAmountBnb: sendAmountBnb.toFixed(6),
+        sourcePayAddress,
+        receiptIds: sortedReceiptIds,
+        nonce,
+      })
+    )
+  );
+
   const privateKey = getRelayerPrivateKey();
   if (!privateKey) {
     return NextResponse.json(
@@ -169,27 +197,92 @@ export async function POST(request: Request) {
     });
 
     const valueWei = parseEther(sendAmountBnb.toFixed(6));
-    const relayerBalanceWei = await publicClient.getBalance({
-      address: account.address,
-    });
 
-    if (relayerBalanceWei <= valueWei) {
+    const [alreadyUsed, poolBalanceWei, relayerBalanceWei] = await Promise.all([
+      publicClient.readContract({
+        address: EGOSHIELD_POOL_ADDRESS,
+        abi: EGOSHIELD_POOL_ABI,
+        functionName: "isWithdrawalNullifierUsed",
+        args: [withdrawalNullifier],
+      }),
+      publicClient.getBalance({ address: EGOSHIELD_POOL_ADDRESS }),
+      publicClient.getBalance({ address: account.address }),
+    ]);
+
+    if (alreadyUsed) {
       return NextResponse.json(
         {
           ok: false,
-          error: `BSC Testnet relayer has insufficient tBNB balance to send ${sendAmountBnb.toFixed(
-            6
-          )} tBNB plus gas.`,
+          error: "This withdrawal nullifier was already unshielded on-chain.",
+        },
+        { status: 409 }
+      );
+    }
+
+    let escrowTopUpTxHash: `0x${string}` | undefined;
+    if (poolBalanceWei < valueWei) {
+      const deficitWei = valueWei - poolBalanceWei;
+      if (relayerBalanceWei < deficitWei + MIN_TOPUP_GAS_BUFFER_WEI) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `EgoShieldPool escrow (${formatEther(
+              poolBalanceWei
+            )} tBNB) and relayer (${formatEther(
+              relayerBalanceWei
+            )} tBNB) have insufficient tBNB to fund and unshield ${sendAmountBnb.toFixed(
+              6
+            )} tBNB plus gas.`,
+          },
+          { status: 503 }
+        );
+      }
+
+      const topUpHash = await walletClient.sendTransaction({
+        account,
+        chain: bscTestnet,
+        to: EGOSHIELD_POOL_ADDRESS,
+        value: deficitWei,
+      });
+
+      const topUpReceipt = await publicClient.waitForTransactionReceipt({
+        hash: topUpHash,
+        confirmations: 1,
+        timeout: 60_000,
+      });
+
+      if (topUpReceipt.status !== "success") {
+        return NextResponse.json(
+          {
+            ok: false,
+            txHash: topUpHash,
+            error:
+              "Failed to top up EgoShieldPool escrow contract before unshielding payout.",
+          },
+          { status: 500 }
+        );
+      }
+      escrowTopUpTxHash = topUpHash;
+    } else if (relayerBalanceWei === BigInt(0)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "BSC Testnet relayer has 0 tBNB to cover gas for EgoShieldPool.unshieldPayout.",
         },
         { status: 503 }
       );
     }
 
-    const txHash = await walletClient.sendTransaction({
-      account,
-      chain: bscTestnet,
-      to: recipientWalletAddress as `0x${string}`,
-      value: valueWei,
+    const txHash = await walletClient.writeContract({
+      address: EGOSHIELD_POOL_ADDRESS,
+      abi: EGOSHIELD_POOL_ABI,
+      functionName: "unshieldPayout",
+      args: [
+        withdrawalNullifier,
+        recipientWalletAddress as `0x${string}`,
+        valueWei,
+      ],
     });
 
     const receipt = await publicClient.waitForTransactionReceipt({
@@ -203,7 +296,7 @@ export async function POST(request: Request) {
         {
           ok: false,
           txHash,
-          error: "On-chain tBNB withdrawal transaction reverted.",
+          error: "On-chain EgoShieldPool.unshieldPayout transaction reverted.",
         },
         { status: 500 }
       );
@@ -231,6 +324,9 @@ export async function POST(request: Request) {
         ok: true,
         withdrawal,
         explorerUrl,
+        withdrawalNullifier,
+        escrowContractAddress: EGOSHIELD_POOL_ADDRESS,
+        ...(escrowTopUpTxHash ? { escrowTopUpTxHash } : {}),
       },
       { status: 201 }
     );
@@ -238,7 +334,39 @@ export async function POST(request: Request) {
     const message =
       err instanceof Error
         ? err.message
-        : "Relayer failed to broadcast native tBNB withdrawal on BSC Testnet.";
+        : "Relayer failed to broadcast EgoShieldPool.unshieldPayout on BSC Testnet.";
+
+    if (message.includes("WithdrawalNullifierAlreadyUsed")) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "This withdrawal nullifier was already unshielded on-chain.",
+        },
+        { status: 409 }
+      );
+    }
+
+    if (message.includes("InsufficientEscrow")) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "EgoShieldPool escrow contract has insufficient tBNB balance to release this payout.",
+        },
+        { status: 503 }
+      );
+    }
+
+    if (message.includes("Unauthorized")) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Configured relayer key is not authorized as EgoShieldPool operator.",
+        },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json(
       {
