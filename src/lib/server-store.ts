@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { list, put } from "@vercel/blob";
+import { get, put } from "@vercel/blob";
 import { keccak256, toBytes } from "viem";
 import { EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES } from "@/lib/egoshield-contract";
 import { DEFAULT_TASKS } from "@/lib/store";
@@ -141,18 +141,86 @@ async function writeLocalAtomic(
   await fs.rename(tmpPath, filePath);
 }
 
+type BlobAccessMode = "private" | "public";
+
+let detectedBlobAccess: BlobAccessMode = "private";
+
+function isAccessMismatchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("private store") ||
+    msg.includes("public store") ||
+    msg.includes("cannot use public access") ||
+    msg.includes("cannot use private access")
+  );
+}
+
+async function putBlobAdaptive(
+  pathname: string,
+  body: string | Buffer,
+  contentType: string,
+  cacheControlMaxAge?: number
+): Promise<void> {
+  const order: BlobAccessMode[] =
+    detectedBlobAccess === "private" ? ["private", "public"] : ["public", "private"];
+
+  let lastErr: unknown;
+  for (const access of order) {
+    try {
+      await put(pathname, body, {
+        access,
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType,
+        ...(cacheControlMaxAge !== undefined ? { cacheControlMaxAge } : {}),
+      });
+      detectedBlobAccess = access;
+      return;
+    } catch (err: unknown) {
+      lastErr = err;
+      if (!isAccessMismatchError(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
+async function getBlobResponseAdaptive(
+  pathname: string
+): Promise<Response | null> {
+  const order: BlobAccessMode[] =
+    detectedBlobAccess === "private" ? ["private", "public"] : ["public", "private"];
+
+  for (const access of order) {
+    try {
+      const result = await get(pathname, { access, useCache: false });
+      detectedBlobAccess = access;
+      if (!result || result.statusCode !== 200 || !result.stream) {
+        return null;
+      }
+      return new Response(result.stream);
+    } catch (err: unknown) {
+      if (isAccessMismatchError(err)) {
+        continue;
+      }
+      const msg = err instanceof Error ? err.message.toLowerCase() : "";
+      if (msg.includes("not found") || msg.includes("404") || msg.includes("does not exist")) {
+        return null;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 async function readJsonState<T>(
   blobPathname: string,
   localFilePath: string
 ): Promise<T | null> {
   if (getStorageMode() === "vercel_blob") {
-    const { blobs } = await list({ prefix: blobPathname });
-    const match = blobs.find((b) => b.pathname === blobPathname);
-    if (!match) {
-      return null;
-    }
-    const response = await fetch(match.url, { cache: "no-store" });
-    if (!response.ok) {
+    const response = await getBlobResponseAdaptive(blobPathname);
+    if (!response) {
       return null;
     }
     return (await response.json()) as T;
@@ -181,13 +249,7 @@ async function writeJsonState<T>(
   const jsonString = JSON.stringify(data, null, 2);
 
   if (getStorageMode() === "vercel_blob") {
-    await put(blobPathname, jsonString, {
-      access: "public",
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: "application/json",
-      cacheControlMaxAge: 60,
-    });
+    await putBlobAdaptive(blobPathname, jsonString, "application/json", 60);
     return;
   }
 
@@ -373,14 +435,10 @@ export async function saveServerClip(
 
   if (storageMode === "vercel_blob") {
     const pathname = `${BLOB_CLIPS_PREFIX}/${safeId}.enc`;
-    const blob = await put(pathname, buffer, {
-      access: "public",
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: "application/octet-stream",
-    });
+    await putBlobAdaptive(pathname, buffer, "application/octet-stream");
+    // Serve private encrypted clips via authenticated server proxy `/api/clips/${safeId}`
     return {
-      url: blob.url,
+      url: `/api/clips/${safeId}`,
       sizeBytes: buffer.byteLength,
       storageMode: "vercel_blob",
     };
@@ -420,13 +478,8 @@ export async function readServerClip(
 
   if (getStorageMode() === "vercel_blob") {
     const pathname = `${BLOB_CLIPS_PREFIX}/${safeId}.enc`;
-    const { blobs } = await list({ prefix: pathname });
-    const match = blobs.find((b) => b.pathname === pathname);
-    if (!match) {
-      return null;
-    }
-    const response = await fetch(match.url, { cache: "no-store" });
-    if (!response.ok) {
+    const response = await getBlobResponseAdaptive(pathname);
+    if (!response) {
       return null;
     }
     const arrayBuffer = await response.arrayBuffer();
