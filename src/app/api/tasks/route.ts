@@ -13,11 +13,16 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
 import {
+  isValidEcP256PublicJwk,
+  stripPrivateJwkFields,
+} from "@/lib/auth-signature";
+import {
   EGOSHIELD_POOL_ABI,
   EGOSHIELD_POOL_ADDRESS,
 } from "@/lib/egoshield-contract";
 import {
   createServerTask,
+  findRegisteredLabKey,
   getStorageMode,
   readServerTasks,
 } from "@/lib/server-store";
@@ -186,6 +191,23 @@ function parseCreateTaskBody(
       ? (record.privacyProtocol as PrivacyProtocol)
       : "Nym + AnomaPay";
 
+  const labKeyId =
+    typeof record.labKeyId === "string" && record.labKeyId.trim().length > 0
+      ? record.labKeyId.trim()
+      : undefined;
+
+  let labAuthPublicKeyJwk: JsonWebKey | undefined;
+  if (record.labAuthPublicKeyJwk !== undefined) {
+    if (!isValidEcP256PublicJwk(record.labAuthPublicKeyJwk)) {
+      return {
+        ok: false,
+        error:
+          "Field 'labAuthPublicKeyJwk' must be a valid public-only ECDSA P-256 JWK (never include private 'd').",
+      };
+    }
+    labAuthPublicKeyJwk = stripPrivateJwkFields(record.labAuthPublicKeyJwk);
+  }
+
   return {
     ok: true,
     data: {
@@ -199,6 +221,8 @@ function parseCreateTaskBody(
       description,
       framingGuidelines,
       privacyProtocol,
+      ...(labKeyId ? { labKeyId } : {}),
+      ...(labAuthPublicKeyJwk ? { labAuthPublicKeyJwk } : {}),
     },
   };
 }
@@ -234,6 +258,27 @@ export async function POST(request: Request) {
   }
 
   try {
+    // If the bounty specifies a labKeyId, verify public-key binding against registered Lab keys
+    let resolvedLabAuthPubKey = parsed.data.labAuthPublicKeyJwk;
+    if (parsed.data.labKeyId) {
+      const registered = await findRegisteredLabKey(parsed.data.labKeyId);
+      if (registered) {
+        if (
+          resolvedLabAuthPubKey &&
+          (resolvedLabAuthPubKey.x !== registered.publicKeyJwk.x ||
+            resolvedLabAuthPubKey.y !== registered.publicKeyJwk.y)
+        ) {
+          return NextResponse.json(
+            {
+              error: `Forbidden: labAuthPublicKeyJwk does not match registered Lab key '${parsed.data.labKeyId}'.`,
+            },
+            { status: 403 }
+          );
+        }
+        resolvedLabAuthPubKey = stripPrivateJwkFields(registered.publicKeyJwk);
+      }
+    }
+
     const taskId = `task_${randomBytes(6).toString("hex")}`;
     const bountyIdBytes32 = keccak256(toBytes(taskId));
     const commitmentBytes32 = keccak256(
@@ -305,6 +350,9 @@ export async function POST(request: Request) {
 
     const task = await createServerTask({
       ...parsed.data,
+      ...(resolvedLabAuthPubKey
+        ? { labAuthPublicKeyJwk: resolvedLabAuthPubKey }
+        : {}),
       id: taskId,
       escrowCommitment: commitmentBytes32,
       ...(escrowTxHash ? { escrowTxHash } : {}),

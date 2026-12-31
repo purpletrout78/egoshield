@@ -17,7 +17,17 @@ export interface PovTask {
   privacyProtocol: PrivacyProtocol;
   escrowCommitment: string; // Real keccak256 on-chain commitment hash
   escrowTxHash?: string; // Real BSC Testnet registerBountyCommitment tx hash
+  labKeyId?: string; // Registered Robotics Lab operator key ID that owns this bounty
+  labAuthPublicKeyJwk?: JsonWebKey; // Public ECDSA P-256 JWK bound to this bounty (never contains 'd')
   createdAt: string;
+}
+
+export interface RegisteredLabKeyRecord {
+  labKeyId: string;
+  labAlias: string;
+  publicKeyJwk: JsonWebKey;
+  registeredAt: string;
+  mode: "production_authorized" | "sandbox_open_enrollment";
 }
 
 export interface PrivacyChecklist {

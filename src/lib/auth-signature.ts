@@ -3,33 +3,28 @@ import { base64ToBytes, bytesToBase64, sha256Hex } from "@/lib/crypto";
 export const AUTH_SIGNATURE_MAX_SKEW_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
- * Demo Robotics Lab ECDSA P-256 signing keypair for authenticating `/api/labs/approve-clip`
- * requests from the interactive Robotics Lab Console.
+ * Parses an optional server-configured Robotics Lab ECDSA P-256 PUBLIC JWK
+ * from `EGOSHIELD_LAB_AUTH_PUBLIC_JWK`. Strictly rejects any private key (`d`) field.
  *
- * Security model:
- * - In multi-tenant production, set `EGOSHIELD_LAB_API_KEY` on the server (or require
- *   per-lab HSM-backed public keys registered at bounty creation time).
- * - When `EGOSHIELD_LAB_API_KEY` is configured on the server, requests must ALSO supply
- *   the matching `x-egoshield-lab-key` header in addition to the fresh ECDSA signature.
+ * Security invariant: ZERO hardcoded Lab signing private keys exist in this repository.
+ * Every Robotics Lab generates its own ECDSA P-256 keypair inside its own browser/vault
+ * or HSM and registers ONLY its public JWK on the server.
  */
-export const DEMO_LAB_AUTH_PUBLIC_JWK: JsonWebKey = {
-  key_ops: ["verify"],
-  ext: true,
-  kty: "EC",
-  crv: "P-256",
-  x: "m9EWHce0OQlMPHq2BNXuzki6KDgol7-Kiv4HwRSizo8",
-  y: "STX9kTSbLMwkSxwLAaOgPk_9B6zTK4nopKMF5teXibc",
-};
-
-export const DEMO_LAB_AUTH_PRIVATE_JWK: JsonWebKey = {
-  key_ops: ["sign"],
-  ext: true,
-  kty: "EC",
-  crv: "P-256",
-  x: "m9EWHce0OQlMPHq2BNXuzki6KDgol7-Kiv4HwRSizo8",
-  y: "STX9kTSbLMwkSxwLAaOgPk_9B6zTK4nopKMF5teXibc",
-  d: "FD_Cpx54ueOXr6gNAQig2tP6bYQu3-G5VNpbc9ltPUs",
-};
+export function parseConfiguredLabPublicJwk(
+  rawJson?: string
+): JsonWebKey | null {
+  const trimmed = typeof rawJson === "string" ? rawJson.trim() : "";
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!isValidEcP256PublicJwk(parsed)) {
+      return null;
+    }
+    return stripPrivateJwkFields(parsed);
+  } catch {
+    return null;
+  }
+}
 
 function getSubtle(): SubtleCrypto {
   if (typeof globalThis === "undefined" || !globalThis.crypto?.subtle) {
@@ -209,13 +204,63 @@ export function buildReadWithdrawalsAuthMessage(params: {
   ].join(":");
 }
 
-export function buildLabApproveAuthMessage(params: {
-  submissionId: string;
+export function buildLabRegisterAuthMessage(params: {
+  labKeyId: string;
+  labAlias: string;
   authTimestamp: number;
 }): string {
   return [
-    "egoshield:lab-approve:v1",
-    params.submissionId.trim(),
+    "egoshield:lab-register:v1",
+    params.labKeyId.trim(),
+    params.labAlias.trim(),
     String(params.authTimestamp),
   ].join(":");
+}
+
+export function buildLabApproveAuthMessage(params: {
+  submissionId: string;
+  labKeyId: string;
+  authTimestamp: number;
+}): string {
+  return [
+    "egoshield:lab-approve:v2",
+    params.submissionId.trim(),
+    params.labKeyId.trim(),
+    String(params.authTimestamp),
+  ].join(":");
+}
+
+export function buildReconcileWithdrawalsAuthMessage(params: {
+  payAddress: string;
+  receiptIds: string[];
+  authTimestamp: number;
+}): string {
+  const sortedIds = [...params.receiptIds].map((id) => id.trim()).sort();
+  return [
+    "egoshield:reconcile-withdraw:v1",
+    params.payAddress.trim(),
+    sortedIds.join(","),
+    String(params.authTimestamp),
+  ].join(":");
+}
+
+/**
+ * Deterministic, timestamp-FREE settlement nullifier derived strictly from the
+ * canonical sorted submission batch and recipient PayAddress. Ensures idempotent
+ * on-chain replay protection (`NullifierAlreadyUsed`) even across concurrent instances.
+ */
+export async function computeDeterministicSettlementNullifier(params: {
+  submissionIds: string[];
+  recipientPayAddress: string;
+}): Promise<string> {
+  const sortedSubmissionIds = Array.from(
+    new Set(params.submissionIds.map((id) => id.trim()).filter(Boolean))
+  ).sort();
+  return sha256Hex(
+    JSON.stringify({
+      domain: "egoshield:settle:v2",
+      submissionIds: sortedSubmissionIds,
+      recipientPayAddress: params.recipientPayAddress.trim(),
+    })
+  );
 }

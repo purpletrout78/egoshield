@@ -11,9 +11,10 @@ import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
 import {
   buildLabApproveAuthMessage,
-  DEMO_LAB_AUTH_PUBLIC_JWK,
+  computeDeterministicSettlementNullifier,
   isFreshTimestamp,
   isValidEcP256PublicJwk,
+  parseConfiguredLabPublicJwk,
   stripPrivateJwkFields,
   verifyCanonicalSignature,
 } from "@/lib/auth-signature";
@@ -26,11 +27,15 @@ import {
   addServerReceipt,
   addServerSubmission,
   findAuthPublicKeyForPayAddress,
+  findRegisteredLabKey,
   markServerSubmissionsSettled,
   PrivateBlobConfigurationError,
   readServerReceipts,
   readServerSubmissions,
   readServerTasks,
+  releaseSettlementReservations,
+  reserveSubmissionsForSettlement,
+  transitionSettlementLocks,
 } from "@/lib/server-store";
 import type {
   PrivacyProtocol,
@@ -97,6 +102,7 @@ function sanitizeReceiptForResponse(
 
 interface ApproveClipRequestBody {
   submissionId?: unknown;
+  labKeyId?: unknown;
   authTimestamp?: unknown;
   labSignatureBase64?: unknown;
 }
@@ -157,49 +163,107 @@ export async function POST(request: Request) {
     );
   }
 
-  // Lab Auth Gate #2: Always-On ECDSA P-256 Signature
+  // Lab Auth Gate #2: Registered Lab ECDSA P-256 Signature (Zero Hardcoded Private Keys)
+  const labKeyId =
+    typeof body?.labKeyId === "string" ? body.labKeyId.trim() : "";
   const labSignatureBase64 =
     typeof body.labSignatureBase64 === "string"
       ? body.labSignatureBase64.trim()
       : "";
-  if (!isFreshTimestamp(body.authTimestamp) || !labSignatureBase64) {
+  if (!labKeyId || !isFreshTimestamp(body.authTimestamp) || !labSignatureBase64) {
     return NextResponse.json(
       {
         ok: false,
         error:
-          "Unauthorized: fresh authTimestamp and valid labSignatureBase64 are required.",
-      },
-      { status: 401, headers: NO_STORE_HEADERS }
-    );
-  }
-
-  const labAuthMessage = buildLabApproveAuthMessage({
-    submissionId,
-    authTimestamp: body.authTimestamp as number,
-  });
-  const labSigValid = await verifyCanonicalSignature(
-    labAuthMessage,
-    labSignatureBase64,
-    DEMO_LAB_AUTH_PUBLIC_JWK
-  );
-  if (!labSigValid) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "Unauthorized: invalid Robotics Lab ECDSA P-256 signature.",
+          "Unauthorized: labKeyId, fresh authTimestamp, and valid labSignatureBase64 are required.",
       },
       { status: 401, headers: NO_STORE_HEADERS }
     );
   }
 
   let acquiredLock = false;
+  let durableSettlementId: string | null = null;
+  let durableReservedIds: string[] = [];
+  let broadcastStarted = false;
   try {
-    const [submissions, tasks] = await Promise.all([
+    const [submissions, tasks, registeredKey] = await Promise.all([
       readServerSubmissions(),
       readServerTasks(),
+      findRegisteredLabKey(labKeyId),
     ]);
 
+    const configuredEnvPubKey = parseConfiguredLabPublicJwk(
+      process.env.EGOSHIELD_LAB_AUTH_PUBLIC_JWK
+    );
+
     const sub = submissions.find((item) => item.id === submissionId);
+    const task = sub ? tasks.find((t) => t.id === sub.taskId) : undefined;
+
+    // Resolve authoritative public key strictly from server-side trust sources
+    let authoritativePubKey: JsonWebKey | null = null;
+    if (task?.labKeyId && isValidEcP256PublicJwk(task.labAuthPublicKeyJwk)) {
+      // Custom Lab-created bounty: strictly bound to its owning Lab's registered key
+      if (labKeyId !== task.labKeyId) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Forbidden: bounty '${task.id}' is owned by Lab key '${task.labKeyId}', not '${labKeyId}'.`,
+          },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+      authoritativePubKey = stripPrivateJwkFields(task.labAuthPublicKeyJwk);
+    } else if (configuredEnvPubKey && !registeredKey) {
+      authoritativePubKey = configuredEnvPubKey;
+    } else if (registeredKey) {
+      // In strict mode with EGOSHIELD_LAB_AUTH_PUBLIC_JWK set and no API key, reject sandbox keys
+      if (
+        configuredEnvPubKey &&
+        !requiredLabApiKey &&
+        registeredKey.mode !== "production_authorized"
+      ) {
+        authoritativePubKey = configuredEnvPubKey;
+      } else {
+        authoritativePubKey = stripPrivateJwkFields(registeredKey.publicKeyJwk);
+      }
+    }
+
+    if (!authoritativePubKey) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Unauthorized: Robotics Lab key '${labKeyId}' is not registered on the server.`,
+        },
+        { status: 401, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const labAuthMessage = buildLabApproveAuthMessage({
+      submissionId,
+      labKeyId,
+      authTimestamp: body.authTimestamp as number,
+    });
+    const labSigValid = await verifyCanonicalSignature(
+      labAuthMessage,
+      labSignatureBase64,
+      authoritativePubKey
+    );
+    if (!labSigValid) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Unauthorized: invalid Robotics Lab ECDSA P-256 signature.",
+        },
+        { status: 401, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const authMode = requiredLabApiKey
+      ? "production_api_key_plus_registered_ecdsa"
+      : configuredEnvPubKey
+        ? "production_env_public_key_ecdsa"
+        : "sandbox_registered_public_key";
+
     if (!sub) {
       return NextResponse.json(
         { ok: false, error: `Submission '${submissionId}' not found.` },
@@ -220,9 +284,7 @@ export async function POST(request: Request) {
         {
           ok: true,
           alreadySettled: true,
-          authMode: requiredLabApiKey
-            ? "production_api_key_plus_ecdsa"
-            : "interactive_demo_ecdsa",
+          authMode,
           submission: sanitizeSubmissionForClient(sub),
           receipt: sanitizeReceiptForResponse(existingReceipt),
           ...(existingReceipt?.txHash
@@ -259,7 +321,6 @@ export async function POST(request: Request) {
     acquiredLock = true;
 
     // Server-Authoritative Payout Recomputation from stored submission + task
-    const task = tasks.find((t) => t.id === sub.taskId);
     const durationSec = task
       ? Math.max(1, Math.min(task.maxDurationSec, Math.round(sub.durationSec)))
       : Math.max(1, Math.round(sub.durationSec));
@@ -287,9 +348,32 @@ export async function POST(request: Request) {
           : null;
 
     const contentRoot = sha256(JSON.stringify([sub.contentCommitmentSha256]));
-    const nullifierHash = sha256(
-      JSON.stringify({ submissionIds, recipientPayAddress, settledAt })
+    // Deterministic, timestamp-FREE nullifier prevents concurrent double-settlement on-chain
+    const nullifierHash = await computeDeterministicSettlementNullifier({
+      submissionIds,
+      recipientPayAddress,
+    });
+
+    // Durable Cross-Instance Per-Submission Lock BEFORE pre-flight or broadcast
+    const candidateSettlementId = `stl_${randomBytes(8).toString("hex")}`;
+    const reservation = await reserveSubmissionsForSettlement(
+      submissionIds,
+      candidateSettlementId,
+      nullifierHash
     );
+    if (!reservation.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          contractAddress: EGOSHIELD_POOL_ADDRESS,
+          error: `Submission '${reservation.conflictingSubmissionId}' is already locked for approval or settlement by another request.`,
+        },
+        { status: 409, headers: NO_STORE_HEADERS }
+      );
+    }
+    durableSettlementId = candidateSettlementId;
+    durableReservedIds = reservation.reservedIds;
+
     const poolCommitment = sha256(
       JSON.stringify({
         protocol: PROTOCOL,
@@ -339,6 +423,12 @@ export async function POST(request: Request) {
     });
 
     if (alreadyUsed) {
+      await transitionSettlementLocks(
+        durableReservedIds,
+        durableSettlementId,
+        "settled"
+      );
+      broadcastStarted = true;
       return NextResponse.json(
         {
           ok: false,
@@ -348,6 +438,14 @@ export async function POST(request: Request) {
         { status: 409, headers: NO_STORE_HEADERS }
       );
     }
+
+    // Point of no return: mark durable settlement lock broadcast_pending BEFORE writeContract
+    await transitionSettlementLocks(
+      durableReservedIds,
+      durableSettlementId,
+      "broadcast_pending"
+    );
+    broadcastStarted = true;
 
     const txHash = await walletClient.writeContract({
       address: EGOSHIELD_POOL_ADDRESS,
@@ -378,6 +476,13 @@ export async function POST(request: Request) {
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
+
+    await transitionSettlementLocks(
+      durableReservedIds,
+      durableSettlementId,
+      "settled",
+      txHash
+    );
 
     const receipt: SettlementReceipt = {
       id: `rcpt_${randomBytes(8).toString("hex")}`,
@@ -436,9 +541,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: true,
-        authMode: requiredLabApiKey
-          ? "production_api_key_plus_ecdsa"
-          : "interactive_demo_ecdsa",
+        authMode,
         receipt: sanitizeReceiptForResponse(receipt),
         submission: sanitizeSubmissionForClient(updatedSub),
         explorerUrl,
@@ -482,6 +585,9 @@ export async function POST(request: Request) {
       { status: 500, headers: NO_STORE_HEADERS }
     );
   } finally {
+    if (!broadcastStarted && durableSettlementId && durableReservedIds.length > 0) {
+      await releaseSettlementReservations(durableReservedIds, durableSettlementId);
+    }
     if (acquiredLock) {
       inFlightApproveSubmissionIds.delete(submissionId);
     }

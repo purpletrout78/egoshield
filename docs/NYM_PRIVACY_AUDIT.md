@@ -65,9 +65,9 @@ Every outbound network call across the entire browser bundle (`src/app/**`, `src
 | 5 | **Submission Metadata Sync** | Browser (`store.ts`) → `GET/POST/PATCH /api/submissions` | Same-Origin REST | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; `wrappedKeyBase64` stripped on every response by `sanitizeSubmissionForClient`. | TLS 1.3 + **RSA-OAEP-256** wrapped key (POST only) |
 | 6 | **Bounty Catalog & Lab Creation** | Browser (`store.ts`) → `GET/POST /api/tasks` | Same-Origin REST | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; Lab browser never calls BSC RPC directly. | TLS 1.3 |
 | 7 | **Shielded Settlement & Receipts** | Browser (`privacy-wallet.ts`, `store.ts`) → `GET/POST /api/relayer-settle`, `GET/POST /api/receipts` | Same-Origin REST | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; contributor never talks to BSC RPC. | TLS 1.3 + cryptographic commitments/nullifiers |
-| 8 | **Unshield / Cash-Out Request** | Browser (`privacy-wallet.ts`, `store.ts`) → `GET/POST /api/relayer-withdraw` | Same-Origin REST | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; contributor never talks to BSC RPC. | TLS 1.3 |
+| 8 | **Unshield / Cash-Out & Reconciliation** | Browser (`privacy-wallet.ts`, `store.ts`) → `GET/POST /api/relayer-withdraw`, `POST /api/relayer-withdraw/reconcile` | Same-Origin REST | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; contributor never talks to BSC RPC. | TLS 1.3 + ECDSA P-256 Auth |
 | 9 | **On-Chain Pool & Nullifier Read** | Browser (`store.ts`, `AnomaVerifier`) → `GET /api/chain-state` | Same-Origin GET | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; contributor never talks to BSC RPC. | TLS 1.3 |
-| 10 | **Lab Approval, Key Release & `.enc` Download** | Lab Browser (`/labs`) → `POST /api/labs/approve-clip`, `GET /api/clips/[id]/key`, `GET /api/clips/[id]` | Same-Origin REST | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; key endpoint enforces HTTP `402`/`403` + live `isNullifierUsed`. | TLS 1.3 + **RSA-OAEP-256** wrapped key + **AES-256-GCM** `.enc` |
+| 10 | **Lab Key Registry, Approval, Key Release & `.enc` Download** | Lab Browser (`/labs`) → `GET/POST /api/labs/register-key`, `POST /api/labs/approve-clip`, `GET /api/clips/[id]/key`, `GET /api/clips/[id]` | Same-Origin REST | HTTPS (TLS 1.3) | 1 (Edge Proxy) | Zero app IP logging; key endpoint enforces HTTP `402`/`403`/`503` fail-closed + live `isNullifierUsed`. | TLS 1.3 + **RSA-OAEP-256** wrapped key + **AES-256-GCM** `.enc` |
 | 11 | **Explorer Inspection Links** | User-clicked `<a href>` → `https://testnet.bscscan.com/...` | Manual Navigation Only | HTTPS | 1 | Never auto-fetched in background; opened strictly upon explicit user click. | TLS 1.3 |
 
 ### 2.2 Server-Initiated Network Flows (Isolated from Contributor IP)
@@ -75,8 +75,8 @@ Every outbound network call across the entire browser bundle (`src/app/**`, `src
 | # | Flow / Upstream | Server Route → External Service | Direction | Transport | IP Visible to Upstream | Encryption Layer |
 | --- | --- | --- | --- | --- | --- | --- |
 | 12 | **Gemini / OpenAI Vision QA** | `/api/verify-clip` → `generativelanguage.googleapis.com` (`gemini-2.5-flash` / `gemini-2.0-flash`) or `api.openai.com` (`gpt-4o-mini`) | Server POST | HTTPS (TLS 1.3) | **Server IP Only** (contributor IP 100% isolated) | TLS 1.3 |
-| 13 | **BSC Testnet RPC Reads & Relayer Writes** | `/api/chain-state`, `/api/tasks`, `/api/relayer-settle`, `/api/relayer-withdraw`, `/api/labs/approve-clip`, `/api/clips/[id]/key` → `BSC_TESTNET_RPC_URL` / `bsc-testnet-rpc.publicnode.com` | Server JSON-RPC POST | HTTPS (TLS 1.3) | **Server / Relayer IP Only** (contributor IP 100% isolated) | TLS 1.3 |
-| 14 | **Private Vercel Blob Persistence** | `src/lib/server-store.ts` → Vercel Blob API (`@vercel/blob`, adaptive `private` default) | Server PUT/GET | HTTPS (TLS 1.3) | **Server IP Only** (contributor IP 100% isolated) | TLS 1.3 + AES-256-GCM `.enc` payload |
+| 13 | **BSC Testnet RPC Reads & Relayer Writes** | `/api/chain-state`, `/api/tasks`, `/api/relayer-settle`, `/api/relayer-withdraw`, `/api/relayer-withdraw/reconcile`, `/api/labs/approve-clip`, `/api/clips/[id]/key` → `BSC_TESTNET_RPC_URL` / `bsc-testnet-rpc.publicnode.com` | Server JSON-RPC POST | HTTPS (TLS 1.3) | **Server / Relayer IP Only** (contributor IP 100% isolated) | TLS 1.3 |
+| 14 | **Strictly Private Vercel Blob Persistence** | `src/lib/server-store.ts` → Vercel Blob API (`@vercel/blob`, strict `access: "private"` with `503` fail-closed guard) | Server PUT/GET/DEL | HTTPS (TLS 1.3) | **Server IP Only** (contributor IP 100% isolated) | TLS 1.3 + AES-256-GCM `.enc` payload |
 
 ---
 
@@ -85,7 +85,7 @@ Every outbound network call across the entire browser bundle (`src/app/**`, `src
 EgoShield enforces two strict architectural invariants across the full stack:
 
 1. **Zero-IP Server Code Invariant:**
-   - Across all 11 API route handlers under `src/app/api/`, **zero routes** inspect, read, store, forward, or log `x-forwarded-for`, `x-real-ip`, `cf-connecting-ip`, `true-client-ip`, `forwarded`, or `request.ip`.
+   - Across all 13 API route handlers under `src/app/api/`, **zero routes** inspect, read, store, forward, or log `x-forwarded-for`, `x-real-ip`, `cf-connecting-ip`, `true-client-ip`, `forwarded`, or `request.ip`.
    - Critical settlement and payout handlers (`src/app/api/relayer-settle/route.ts`, `src/app/api/relayer-withdraw/route.ts`, `src/app/api/labs/approve-clip/route.ts`) explicitly document and preserve this invariant—zero IP fields exist on `SubmissionRecord`, `SettlementReceipt`, `WithdrawalRecord`, or `PovTask` schemas (`src/types/egoshield.ts`).
 
 2. **Zero Direct Browser-to-RPC / Browser-to-AI Calls:**

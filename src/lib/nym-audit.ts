@@ -44,7 +44,7 @@ export interface OutboundFlowEntry {
  * is documented here and that zero API routes inspect contributor IP headers.
  */
 export const OUTBOUND_NETWORK_FLOWS: OutboundFlowEntry[] = [
-  // --- First-Party Same-Origin API Routes (11 routes) ---
+  // --- First-Party Same-Origin API Routes (13 routes) ---
   {
     id: "api_tasks",
     endpoint: "/api/tasks",
@@ -151,6 +151,21 @@ export const OUTBOUND_NETWORK_FLOWS: OutboundFlowEntry[] = [
       "Proxies VLM verification server-side so contributor browsers never connect to Gemini or OpenAI directly.",
   },
   {
+    id: "api_labs_register_key",
+    endpoint: "/api/labs/register-key",
+    methods: ["GET", "POST"],
+    originSide: "browser_client",
+    destination: "First-party EgoShield Next.js API",
+    transport: "HTTPS",
+    mixnetProtected: false,
+    contributorIpVisibleToDestination: false,
+    ipExposure: "first_party_zero_ip_logged",
+    payloadSummary:
+      "Multi-Lab public ECDSA P-256 JWK registration and auth policy inspection (strictly rejects private 'd' fields).",
+    privacyInvariant:
+      "Zero IP header reads or logging; stores public ECDSA JWKs only with anti-hijacking key binding.",
+  },
+  {
     id: "api_labs_approve_clip",
     endpoint: "/api/labs/approve-clip",
     methods: ["POST"],
@@ -191,9 +206,24 @@ export const OUTBOUND_NETWORK_FLOWS: OutboundFlowEntry[] = [
     contributorIpVisibleToDestination: false,
     ipExposure: "first_party_zero_ip_logged",
     payloadSummary:
-      "Unshielding withdrawal request (destination 0x wallet, tBNB amount, source PayAddress, receipt IDs).",
+      "ECDSA-authenticated unshielding withdrawal request (destination 0x wallet, server-priced receipt IDs, durable locks & daily quota).",
     privacyInvariant:
-      "Explicit zero-IP invariant; EgoShieldPool.unshieldPayout executes strictly from server relayer.",
+      "Explicit zero-IP invariant; EgoShieldPool.unshieldPayout executes strictly from server relayer and stores hashed PayAddresses only.",
+  },
+  {
+    id: "api_relayer_withdraw_reconcile",
+    endpoint: "/api/relayer-withdraw/reconcile",
+    methods: ["POST"],
+    originSide: "browser_client",
+    destination: "First-party EgoShield Next.js API",
+    transport: "HTTPS",
+    mixnetProtected: false,
+    contributorIpVisibleToDestination: false,
+    ipExposure: "first_party_zero_ip_logged",
+    payloadSummary:
+      "Authenticated reconciliation of stale abandoned withdrawal reservations verified live against EgoShieldPool.",
+    privacyInvariant:
+      "Explicit zero-IP invariant; BSC Testnet RPC checks execute strictly server-side with fail-closed semantics.",
   },
   {
     id: "api_chain_state",

@@ -24,6 +24,7 @@ import {
   EGOSHIELD_POOL_ADDRESS,
 } from "@/lib/egoshield-contract";
 import {
+  confirmDailyWithdrawalQuota,
   DuplicateWithdrawalReceiptError,
   findAuthPublicKeyForPayAddress,
   getRecentWithdrawalsStats,
@@ -33,7 +34,9 @@ import {
   readServerReceipts,
   readServerWithdrawals,
   recordServerWithdrawalAtomic,
+  releaseDailyWithdrawalQuota,
   releaseWithdrawalReservations,
+  reserveDailyWithdrawalQuota,
   reserveReceiptsForWithdrawal,
   transitionWithdrawalLocks,
 } from "@/lib/server-store";
@@ -311,6 +314,7 @@ export async function POST(request: Request) {
   let acquiredLock = false;
   let durableWithdrawalId: string | null = null;
   let durableReservedIds: string[] = [];
+  let reservedQuotaDateKey: string | null = null;
   let broadcastStarted = false;
   try {
     // Cryptographic Contributor Authentication
@@ -530,7 +534,8 @@ export async function POST(request: Request) {
     const candidateWithdrawalId = `wd_${randomBytes(8).toString("hex")}`;
     const reservation = await reserveReceiptsForWithdrawal(
       sortedReceiptIds,
-      candidateWithdrawalId
+      candidateWithdrawalId,
+      withdrawalNullifier
     );
     if (!reservation.ok) {
       return NextResponse.json(
@@ -543,6 +548,29 @@ export async function POST(request: Request) {
     }
     durableWithdrawalId = candidateWithdrawalId;
     durableReservedIds = reservation.reservedIds;
+
+    // Atomic Cross-Instance Daily Quota Reservation (prevents concurrent cap bypass)
+    const quotaReservation = await reserveDailyWithdrawalQuota({
+      withdrawalId: candidateWithdrawalId,
+      sourcePayAddressHash,
+      amountBnb: sendAmountBnb,
+      maxAccountCount: MAX_ACCOUNT_WITHDRAWALS_24H,
+      maxAccountBnb: MAX_ACCOUNT_BNB_24H,
+      maxGlobalBnb: MAX_GLOBAL_BNB_24H,
+      baselineStats: stats,
+    });
+    if (!quotaReservation.ok) {
+      await releaseWithdrawalReservations(durableReservedIds, durableWithdrawalId);
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Withdrawal rate limit or 24-hour shielded pool cap exceeded. Please try again later.",
+        },
+        { status: 429, headers: NO_STORE_HEADERS }
+      );
+    }
+    reservedQuotaDateKey = quotaReservation.dateKey;
 
     const [alreadyUsed, poolBalanceWei, relayerBalanceWei] = await Promise.all([
       publicClient.readContract({
@@ -648,6 +676,12 @@ export async function POST(request: Request) {
       "confirmed",
       txHash
     );
+    if (reservedQuotaDateKey) {
+      await confirmDailyWithdrawalQuota(
+        durableWithdrawalId,
+        reservedQuotaDateKey
+      );
+    }
     await recordServerWithdrawalAtomic(withdrawal);
 
     return NextResponse.json(
@@ -720,8 +754,19 @@ export async function POST(request: Request) {
       { status: 500, headers: NO_STORE_HEADERS }
     );
   } finally {
-    if (!broadcastStarted && durableWithdrawalId && durableReservedIds.length > 0) {
-      await releaseWithdrawalReservations(durableReservedIds, durableWithdrawalId);
+    if (!broadcastStarted && durableWithdrawalId) {
+      if (reservedQuotaDateKey) {
+        await releaseDailyWithdrawalQuota(
+          durableWithdrawalId,
+          reservedQuotaDateKey
+        );
+      }
+      if (durableReservedIds.length > 0) {
+        await releaseWithdrawalReservations(
+          durableReservedIds,
+          durableWithdrawalId
+        );
+      }
     }
     if (acquiredLock) {
       for (const rid of sortedReceiptIds) {

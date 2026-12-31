@@ -14,6 +14,7 @@ import type {
   BackendStorageMode,
   PovTask,
   PrivacyProtocol,
+  RegisteredLabKeyRecord,
   SettlementReceipt,
   SubmissionRecord,
   WithdrawalRecord,
@@ -23,7 +24,11 @@ const BLOB_TASKS_PATH = "egoshield/tasks.json";
 const BLOB_SUBMISSIONS_PATH = "egoshield/submissions.json";
 const BLOB_RECEIPTS_PATH = "egoshield/receipts.json";
 const BLOB_WITHDRAWALS_PATH = "egoshield/withdrawals.json";
+const BLOB_LAB_KEYS_PATH = "egoshield/lab-keys.json";
 const BLOB_WITHDRAWAL_LOCKS_PREFIX = "egoshield/withdrawal-locks";
+const BLOB_SETTLEMENT_LOCKS_PREFIX = "egoshield/settlement-locks";
+const BLOB_QUOTA_PREFIX = "egoshield/quota";
+const BLOB_QUOTA_LOCKS_PREFIX = "egoshield/quota-locks";
 const BLOB_CLIPS_PREFIX = "egoshield/clips";
 
 const LOCAL_STORE_DIR = "/tmp/egoshield-store";
@@ -31,8 +36,16 @@ const LOCAL_TASKS_FILE = path.join(LOCAL_STORE_DIR, "tasks.json");
 const LOCAL_SUBMISSIONS_FILE = path.join(LOCAL_STORE_DIR, "submissions.json");
 const LOCAL_RECEIPTS_FILE = path.join(LOCAL_STORE_DIR, "receipts.json");
 const LOCAL_WITHDRAWALS_FILE = path.join(LOCAL_STORE_DIR, "withdrawals.json");
+const LOCAL_LAB_KEYS_FILE = path.join(LOCAL_STORE_DIR, "lab-keys.json");
 const LOCAL_WITHDRAWAL_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "withdrawal-locks");
+const LOCAL_SETTLEMENT_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "settlement-locks");
+const LOCAL_QUOTA_DIR = path.join(LOCAL_STORE_DIR, "quota");
+const LOCAL_QUOTA_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "quota-locks");
 const LOCAL_CLIPS_DIR = path.join(LOCAL_STORE_DIR, "clips");
+
+export const STALE_RESERVED_LOCK_TTL_MS = 5 * 60 * 1000; // 5 minutes pre-broadcast crash window
+export const STALE_BROADCAST_LOCK_TTL_MS = 10 * 60 * 1000; // 10 minutes post-broadcast reconcile window
+const QUOTA_MUTEX_STALE_MS = 30 * 1000; // 30 seconds stale mutex recovery
 
 const LEGACY_MOCK_TASK_IDS: ReadonlySet<string> = new Set([
   "task_groceries_03",
@@ -308,6 +321,13 @@ export async function createServerTask(
     );
   const escrowTxHash = taskInput.escrowTxHash?.trim();
 
+  const labKeyId = taskInput.labKeyId?.trim();
+  const labAuthPublicKeyJwk = isValidEcP256PublicJwk(
+    taskInput.labAuthPublicKeyJwk
+  )
+    ? stripPrivateJwkFields(taskInput.labAuthPublicKeyJwk)
+    : undefined;
+
   const newTask: PovTask = {
     title: taskInput.title,
     category: taskInput.category,
@@ -323,6 +343,8 @@ export async function createServerTask(
     completedMinutes: 0,
     escrowCommitment,
     ...(escrowTxHash ? { escrowTxHash } : {}),
+    ...(labKeyId ? { labKeyId } : {}),
+    ...(labAuthPublicKeyJwk ? { labAuthPublicKeyJwk } : {}),
     createdAt: new Date().toISOString(),
   };
 
@@ -603,6 +625,7 @@ export type WithdrawalLockState =
 export interface WithdrawalLockRecord {
   receiptId: string;
   withdrawalId: string;
+  withdrawalNullifier?: string;
   state: WithdrawalLockState;
   reservedAt: string;
   updatedAt: string;
@@ -713,7 +736,8 @@ async function createExclusiveWithdrawalLock(
  */
 export async function reserveReceiptsForWithdrawal(
   receiptIds: string[],
-  withdrawalId: string
+  withdrawalId: string,
+  withdrawalNullifier?: string
 ): Promise<
   | { ok: true; reservedIds: string[] }
   | { ok: false; conflictingReceiptId: string }
@@ -733,6 +757,7 @@ export async function reserveReceiptsForWithdrawal(
     const created = await createExclusiveWithdrawalLock({
       receiptId,
       withdrawalId,
+      ...(withdrawalNullifier ? { withdrawalNullifier } : {}),
       state: "reserved",
       reservedAt: now,
       updatedAt: now,
@@ -827,6 +852,754 @@ export async function addServerWithdrawal(
     await writeJsonState(BLOB_WITHDRAWALS_PATH, LOCAL_WITHDRAWALS_FILE, updated);
     return updated;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Lab Public-Key Registry (Zero Private Keys in Repository)
+// ---------------------------------------------------------------------------
+
+let labKeyRegistryQueue: Promise<unknown> = Promise.resolve();
+
+async function withLabKeyRegistryLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = labKeyRegistryQueue;
+  let release!: () => void;
+  labKeyRegistryQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+export async function readRegisteredLabKeys(): Promise<RegisteredLabKeyRecord[]> {
+  const stored = await readJsonState<RegisteredLabKeyRecord[]>(
+    BLOB_LAB_KEYS_PATH,
+    LOCAL_LAB_KEYS_FILE
+  );
+  if (!Array.isArray(stored)) {
+    return [];
+  }
+  return stored
+    .filter(
+      (item) =>
+        item &&
+        typeof item.labKeyId === "string" &&
+        isValidEcP256PublicJwk(item.publicKeyJwk)
+    )
+    .map((item) => ({
+      ...item,
+      publicKeyJwk: stripPrivateJwkFields(item.publicKeyJwk),
+    }));
+}
+
+export async function findRegisteredLabKey(
+  labKeyId: string
+): Promise<RegisteredLabKeyRecord | null> {
+  const normalized = typeof labKeyId === "string" ? labKeyId.trim() : "";
+  if (!normalized) return null;
+  const keys = await readRegisteredLabKeys();
+  return keys.find((k) => k.labKeyId === normalized) ?? null;
+}
+
+export async function registerServerLabKey(
+  record: RegisteredLabKeyRecord
+): Promise<
+  | { ok: true; record: RegisteredLabKeyRecord; existed: boolean }
+  | { ok: false; reason: "invalid_public_key" | "hijack_conflict" }
+> {
+  if (!isValidEcP256PublicJwk(record.publicKeyJwk)) {
+    return { ok: false, reason: "invalid_public_key" };
+  }
+
+  return withLabKeyRegistryLock(async () => {
+    const existingList = await readRegisteredLabKeys();
+    const cleanPublicJwk = stripPrivateJwkFields(record.publicKeyJwk);
+    const existing = existingList.find((k) => k.labKeyId === record.labKeyId);
+
+    if (existing) {
+      const sameKey =
+        existing.publicKeyJwk.x === cleanPublicJwk.x &&
+        existing.publicKeyJwk.y === cleanPublicJwk.y;
+      if (!sameKey) {
+        return { ok: false, reason: "hijack_conflict" };
+      }
+      return { ok: true, record: existing, existed: true };
+    }
+
+    const cleanRecord: RegisteredLabKeyRecord = {
+      labKeyId: record.labKeyId.trim(),
+      labAlias: record.labAlias.trim(),
+      publicKeyJwk: cleanPublicJwk,
+      registeredAt: record.registeredAt || new Date().toISOString(),
+      mode: record.mode,
+    };
+
+    const updated = [cleanRecord, ...existingList];
+    await writeJsonState(BLOB_LAB_KEYS_PATH, LOCAL_LAB_KEYS_FILE, updated);
+    return { ok: true, record: cleanRecord, existed: false };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Durable Cross-Instance Per-Submission Settlement Locks
+// State Machine: approving -> broadcast_pending -> settled
+// ---------------------------------------------------------------------------
+
+export type SettlementLockState =
+  | "approving"
+  | "broadcast_pending"
+  | "settled";
+
+export interface SettlementLockRecord {
+  submissionId: string;
+  settlementId: string;
+  nullifierHash: string;
+  state: SettlementLockState;
+  reservedAt: string;
+  updatedAt: string;
+  txHash?: string;
+}
+
+function getSettlementLockPaths(submissionId: string): {
+  safeId: string;
+  blobPath: string;
+  localPath: string;
+} {
+  const safeId = sanitizeClipId(submissionId);
+  return {
+    safeId,
+    blobPath: `${BLOB_SETTLEMENT_LOCKS_PREFIX}/${safeId}.json`,
+    localPath: path.join(LOCAL_SETTLEMENT_LOCKS_DIR, `${safeId}.json`),
+  };
+}
+
+export async function readSettlementLock(
+  submissionId: string
+): Promise<SettlementLockRecord | null> {
+  const { blobPath, localPath } = getSettlementLockPaths(submissionId);
+  if (getStorageMode() === "vercel_blob") {
+    const response = await getPrivateBlobResponse(blobPath);
+    if (!response) return null;
+    try {
+      return (await response.json()) as SettlementLockRecord;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const raw = await fs.readFile(localPath, "utf8");
+    return JSON.parse(raw) as SettlementLockRecord;
+  } catch {
+    return null;
+  }
+}
+
+async function createExclusiveSettlementLock(
+  record: SettlementLockRecord
+): Promise<boolean> {
+  const { blobPath, localPath } = getSettlementLockPaths(record.submissionId);
+  const payload = JSON.stringify(record, null, 2);
+
+  if (getStorageMode() === "vercel_blob") {
+    try {
+      await put(blobPath, payload, {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: "application/json",
+      });
+      return true;
+    } catch (err: unknown) {
+      if (isPrivateBlobAccessMismatchError(err)) {
+        throw new PrivateBlobConfigurationError(
+          "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+        );
+      }
+      if (isBlobAlreadyExistsError(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  await ensureDir(LOCAL_SETTLEMENT_LOCKS_DIR);
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+  try {
+    handle = await fs.open(localPath, "wx");
+    await handle.writeFile(payload, "utf8");
+    return true;
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "EEXIST") {
+      return false;
+    }
+    throw err;
+  } finally {
+    if (handle) {
+      await handle.close();
+    }
+  }
+}
+
+export async function reserveSubmissionsForSettlement(
+  submissionIds: string[],
+  settlementId: string,
+  nullifierHash: string
+): Promise<
+  | { ok: true; reservedIds: string[] }
+  | { ok: false; conflictingSubmissionId: string }
+> {
+  const sortedUnique = Array.from(
+    new Set(
+      submissionIds
+        .filter((id) => typeof id === "string" && id.trim().length > 0)
+        .map((id) => id.trim())
+    )
+  ).sort();
+
+  const acquired: string[] = [];
+  const now = new Date().toISOString();
+
+  for (const submissionId of sortedUnique) {
+    const created = await createExclusiveSettlementLock({
+      submissionId,
+      settlementId,
+      nullifierHash,
+      state: "approving",
+      reservedAt: now,
+      updatedAt: now,
+    });
+    if (!created) {
+      if (acquired.length > 0) {
+        await releaseSettlementReservations(acquired, settlementId);
+      }
+      return { ok: false, conflictingSubmissionId: submissionId };
+    }
+    acquired.push(submissionId);
+  }
+
+  return { ok: true, reservedIds: acquired };
+}
+
+export async function transitionSettlementLocks(
+  submissionIds: string[],
+  settlementId: string,
+  nextState: "broadcast_pending" | "settled",
+  txHash?: string
+): Promise<void> {
+  const now = new Date().toISOString();
+  for (const submissionId of submissionIds) {
+    const current = await readSettlementLock(submissionId);
+    if (!current || current.settlementId !== settlementId) {
+      continue;
+    }
+    const updated: SettlementLockRecord = {
+      ...current,
+      state: nextState,
+      updatedAt: now,
+      ...(txHash ? { txHash } : {}),
+    };
+    const { blobPath, localPath } = getSettlementLockPaths(submissionId);
+    const payload = JSON.stringify(updated, null, 2);
+    if (getStorageMode() === "vercel_blob") {
+      await putPrivateBlob(blobPath, payload, "application/json");
+    } else {
+      await writeLocalAtomic(localPath, payload);
+    }
+  }
+}
+
+export async function releaseSettlementReservations(
+  submissionIds: string[],
+  settlementId: string
+): Promise<void> {
+  for (const submissionId of submissionIds) {
+    try {
+      const current = await readSettlementLock(submissionId);
+      if (
+        !current ||
+        current.settlementId !== settlementId ||
+        current.state !== "approving"
+      ) {
+        continue;
+      }
+      const { blobPath, localPath } = getSettlementLockPaths(submissionId);
+      if (getStorageMode() === "vercel_blob") {
+        await del(blobPath);
+      } else {
+        await fs.unlink(localPath).catch(() => {});
+      }
+    } catch {
+      // Best-effort cleanup of pre-broadcast locks only
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Safe Fail-Closed Abandoned Reservation Reconciliation
+// ---------------------------------------------------------------------------
+
+export type LockReconciliationAction =
+  | "not_found"
+  | "already_finalized"
+  | "still_active"
+  | "promoted_finalized"
+  | "released_abandoned"
+  | "released_confirmed_revert"
+  | "kept_locked_indeterminate"
+  | "rpc_unavailable_kept_locked";
+
+async function deleteLockFile(blobPath: string, localPath: string): Promise<void> {
+  if (getStorageMode() === "vercel_blob") {
+    await del(blobPath);
+  } else {
+    await fs.unlink(localPath).catch(() => {});
+  }
+}
+
+export async function reconcileAbandonedWithdrawalLock(params: {
+  receiptId: string;
+  checkOnChainUsed: (withdrawalNullifier: string) => Promise<boolean>;
+  getTxReceiptStatus?: (
+    txHash: string
+  ) => Promise<"success" | "reverted" | "not_found">;
+  nowMs?: number;
+  reservedTtlMs?: number;
+  broadcastTtlMs?: number;
+}): Promise<{
+  action: LockReconciliationAction;
+  lock: WithdrawalLockRecord | null;
+}> {
+  const lock = await readWithdrawalLock(params.receiptId);
+  if (!lock) {
+    return { action: "not_found", lock: null };
+  }
+  if (lock.state === "confirmed") {
+    return { action: "already_finalized", lock };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const updatedMs = Date.parse(lock.updatedAt || lock.reservedAt);
+  const ageMs = Number.isFinite(updatedMs) ? nowMs - updatedMs : 0;
+  const ttlMs =
+    lock.state === "reserved"
+      ? (params.reservedTtlMs ?? STALE_RESERVED_LOCK_TTL_MS)
+      : (params.broadcastTtlMs ?? STALE_BROADCAST_LOCK_TTL_MS);
+
+  if (ageMs < ttlMs) {
+    return { action: "still_active", lock };
+  }
+
+  if (!lock.withdrawalNullifier) {
+    return { action: "kept_locked_indeterminate", lock };
+  }
+
+  let usedOnChain: boolean;
+  try {
+    usedOnChain = await params.checkOnChainUsed(lock.withdrawalNullifier);
+  } catch {
+    return { action: "rpc_unavailable_kept_locked", lock };
+  }
+
+  if (usedOnChain) {
+    await transitionWithdrawalLocks(
+      [lock.receiptId],
+      lock.withdrawalId,
+      "confirmed",
+      lock.txHash
+    );
+    const updated = await readWithdrawalLock(lock.receiptId);
+    return { action: "promoted_finalized", lock: updated };
+  }
+
+  const { blobPath, localPath } = getWithdrawalLockPaths(lock.receiptId);
+
+  if (lock.state === "reserved") {
+    await deleteLockFile(blobPath, localPath);
+    return { action: "released_abandoned", lock: null };
+  }
+
+  // broadcast_pending: ONLY release if on-chain receipt explicitly confirms revert
+  if (lock.txHash && params.getTxReceiptStatus) {
+    try {
+      const receiptStatus = await params.getTxReceiptStatus(lock.txHash);
+      if (receiptStatus === "reverted") {
+        await deleteLockFile(blobPath, localPath);
+        return { action: "released_confirmed_revert", lock: null };
+      }
+    } catch {
+      return { action: "rpc_unavailable_kept_locked", lock };
+    }
+  }
+
+  return { action: "kept_locked_indeterminate", lock };
+}
+
+export async function reconcileAbandonedSettlementLock(params: {
+  submissionId: string;
+  checkOnChainUsed: (nullifierHash: string) => Promise<boolean>;
+  getTxReceiptStatus?: (
+    txHash: string
+  ) => Promise<"success" | "reverted" | "not_found">;
+  nowMs?: number;
+  approvingTtlMs?: number;
+  broadcastTtlMs?: number;
+}): Promise<{
+  action: LockReconciliationAction;
+  lock: SettlementLockRecord | null;
+}> {
+  const lock = await readSettlementLock(params.submissionId);
+  if (!lock) {
+    return { action: "not_found", lock: null };
+  }
+  if (lock.state === "settled") {
+    return { action: "already_finalized", lock };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const updatedMs = Date.parse(lock.updatedAt || lock.reservedAt);
+  const ageMs = Number.isFinite(updatedMs) ? nowMs - updatedMs : 0;
+  const ttlMs =
+    lock.state === "approving"
+      ? (params.approvingTtlMs ?? STALE_RESERVED_LOCK_TTL_MS)
+      : (params.broadcastTtlMs ?? STALE_BROADCAST_LOCK_TTL_MS);
+
+  if (ageMs < ttlMs) {
+    return { action: "still_active", lock };
+  }
+
+  if (!lock.nullifierHash) {
+    return { action: "kept_locked_indeterminate", lock };
+  }
+
+  let usedOnChain: boolean;
+  try {
+    usedOnChain = await params.checkOnChainUsed(lock.nullifierHash);
+  } catch {
+    return { action: "rpc_unavailable_kept_locked", lock };
+  }
+
+  if (usedOnChain) {
+    await transitionSettlementLocks(
+      [lock.submissionId],
+      lock.settlementId,
+      "settled",
+      lock.txHash
+    );
+    const updated = await readSettlementLock(lock.submissionId);
+    return { action: "promoted_finalized", lock: updated };
+  }
+
+  const { blobPath, localPath } = getSettlementLockPaths(lock.submissionId);
+
+  if (lock.state === "approving") {
+    await deleteLockFile(blobPath, localPath);
+    return { action: "released_abandoned", lock: null };
+  }
+
+  if (lock.txHash && params.getTxReceiptStatus) {
+    try {
+      const receiptStatus = await params.getTxReceiptStatus(lock.txHash);
+      if (receiptStatus === "reverted") {
+        await deleteLockFile(blobPath, localPath);
+        return { action: "released_confirmed_revert", lock: null };
+      }
+    } catch {
+      return { action: "rpc_unavailable_kept_locked", lock };
+    }
+  }
+
+  return { action: "kept_locked_indeterminate", lock };
+}
+
+// ---------------------------------------------------------------------------
+// Atomic Cross-Instance Daily Withdrawal Quota Ledger
+// ---------------------------------------------------------------------------
+
+interface DailyQuotaEntry {
+  withdrawalId: string;
+  sourcePayAddressHash: string;
+  amountBnb: number;
+  state: "reserved" | "confirmed";
+  reservedAt: string;
+}
+
+interface DailyQuotaDocument {
+  dateKey: string;
+  entries: DailyQuotaEntry[];
+}
+
+export function getUtcDateKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function getQuotaPaths(dateKey: string): {
+  docBlobPath: string;
+  docLocalPath: string;
+  lockBlobPath: string;
+  lockLocalPath: string;
+} {
+  const safeKey = sanitizeClipId(dateKey);
+  return {
+    docBlobPath: `${BLOB_QUOTA_PREFIX}/${safeKey}.json`,
+    docLocalPath: path.join(LOCAL_QUOTA_DIR, `${safeKey}.json`),
+    lockBlobPath: `${BLOB_QUOTA_LOCKS_PREFIX}/${safeKey}.lock.json`,
+    lockLocalPath: path.join(LOCAL_QUOTA_LOCKS_DIR, `${safeKey}.lock.json`),
+  };
+}
+
+async function tryAcquireDistributedMutex(
+  blobPath: string,
+  localPath: string,
+  ownerToken: string
+): Promise<boolean> {
+  const payload = JSON.stringify({
+    ownerToken,
+    acquiredAt: new Date().toISOString(),
+  });
+
+  if (getStorageMode() === "vercel_blob") {
+    try {
+      await put(blobPath, payload, {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: "application/json",
+      });
+      return true;
+    } catch (err: unknown) {
+      if (isPrivateBlobAccessMismatchError(err)) {
+        throw new PrivateBlobConfigurationError(
+          "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+        );
+      }
+      if (isBlobAlreadyExistsError(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  await ensureDir(path.dirname(localPath));
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+  try {
+    handle = await fs.open(localPath, "wx");
+    await handle.writeFile(payload, "utf8");
+    return true;
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "EEXIST") {
+      return false;
+    }
+    throw err;
+  } finally {
+    if (handle) {
+      await handle.close();
+    }
+  }
+}
+
+async function maybeClearStaleMutex(
+  blobPath: string,
+  localPath: string
+): Promise<void> {
+  try {
+    let raw: string | null = null;
+    if (getStorageMode() === "vercel_blob") {
+      const res = await getPrivateBlobResponse(blobPath);
+      if (res) raw = await res.text();
+    } else {
+      raw = await fs.readFile(localPath, "utf8").catch(() => null);
+    }
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { acquiredAt?: string };
+    const ts = parsed.acquiredAt ? Date.parse(parsed.acquiredAt) : Number.NaN;
+    if (Number.isFinite(ts) && Date.now() - ts > QUOTA_MUTEX_STALE_MS) {
+      await deleteLockFile(blobPath, localPath);
+    }
+  } catch {
+    // Ignore parse/race errors while checking stale mutex
+  }
+}
+
+async function withDailyQuotaMutex<T>(
+  dateKey: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const { lockBlobPath, lockLocalPath } = getQuotaPaths(dateKey);
+  const ownerToken = `q_${randomBytes(6).toString("hex")}`;
+  let acquired = false;
+
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    acquired = await tryAcquireDistributedMutex(
+      lockBlobPath,
+      lockLocalPath,
+      ownerToken
+    );
+    if (acquired) break;
+    if (attempt > 0 && attempt % 10 === 0) {
+      await maybeClearStaleMutex(lockBlobPath, lockLocalPath);
+    }
+    const jitterMs = 8 + Math.floor(Math.random() * 18);
+    await new Promise((resolve) => setTimeout(resolve, jitterMs));
+  }
+
+  if (!acquired) {
+    throw new Error(
+      "Daily withdrawal quota ledger is temporarily busy. Please retry shortly."
+    );
+  }
+
+  try {
+    return await fn();
+  } finally {
+    await deleteLockFile(lockBlobPath, lockLocalPath).catch(() => {});
+  }
+}
+
+async function readDailyQuotaDoc(dateKey: string): Promise<DailyQuotaDocument> {
+  const { docBlobPath, docLocalPath } = getQuotaPaths(dateKey);
+  const stored = await readJsonState<DailyQuotaDocument>(
+    docBlobPath,
+    docLocalPath
+  );
+  if (!stored || !Array.isArray(stored.entries)) {
+    return { dateKey, entries: [] };
+  }
+  return {
+    dateKey: stored.dateKey || dateKey,
+    entries: stored.entries,
+  };
+}
+
+async function writeDailyQuotaDoc(doc: DailyQuotaDocument): Promise<void> {
+  const { docBlobPath, docLocalPath } = getQuotaPaths(doc.dateKey);
+  await writeJsonState(docBlobPath, docLocalPath, doc);
+}
+
+/**
+ * Atomically checks AND reserves daily per-account and global tBNB withdrawal quota
+ * across concurrent serverless instances, preventing parallel requests from slipping
+ * past daily pool limits.
+ */
+export async function reserveDailyWithdrawalQuota(params: {
+  withdrawalId: string;
+  sourcePayAddressHash: string;
+  amountBnb: number;
+  maxAccountCount: number;
+  maxAccountBnb: number;
+  maxGlobalBnb: number;
+  baselineStats?: {
+    globalBnb: number;
+    accountCount: number;
+    accountBnb: number;
+  };
+  dateKey?: string;
+}): Promise<
+  | { ok: true; dateKey: string }
+  | { ok: false; reason: "account_count_cap" | "account_bnb_cap" | "global_bnb_cap" }
+> {
+  const dateKey = params.dateKey ?? getUtcDateKey();
+  return withDailyQuotaMutex(dateKey, async () => {
+    const doc = await readDailyQuotaDoc(dateKey);
+
+    let ledgerGlobalBnb = 0;
+    let ledgerAccountCount = 0;
+    let ledgerAccountBnb = 0;
+
+    for (const entry of doc.entries) {
+      if (entry.withdrawalId === params.withdrawalId) {
+        return { ok: true, dateKey };
+      }
+      ledgerGlobalBnb += entry.amountBnb;
+      if (entry.sourcePayAddressHash === params.sourcePayAddressHash) {
+        ledgerAccountCount += 1;
+        ledgerAccountBnb += entry.amountBnb;
+      }
+    }
+
+    const base = params.baselineStats;
+    const effectiveAccountCount = Math.max(
+      ledgerAccountCount,
+      base?.accountCount ?? 0
+    );
+    const effectiveAccountBnb = Math.max(
+      ledgerAccountBnb,
+      base?.accountBnb ?? 0
+    );
+    const effectiveGlobalBnb = Math.max(
+      ledgerGlobalBnb,
+      base?.globalBnb ?? 0
+    );
+
+    if (effectiveAccountCount + 1 > params.maxAccountCount) {
+      return { ok: false, reason: "account_count_cap" };
+    }
+    if (effectiveAccountBnb + params.amountBnb > params.maxAccountBnb + 1e-9) {
+      return { ok: false, reason: "account_bnb_cap" };
+    }
+    if (effectiveGlobalBnb + params.amountBnb > params.maxGlobalBnb + 1e-9) {
+      return { ok: false, reason: "global_bnb_cap" };
+    }
+
+    doc.entries.push({
+      withdrawalId: params.withdrawalId,
+      sourcePayAddressHash: params.sourcePayAddressHash,
+      amountBnb: Number(params.amountBnb.toFixed(8)),
+      state: "reserved",
+      reservedAt: new Date().toISOString(),
+    });
+    await writeDailyQuotaDoc(doc);
+    return { ok: true, dateKey };
+  });
+}
+
+export async function confirmDailyWithdrawalQuota(
+  withdrawalId: string,
+  dateKey = getUtcDateKey()
+): Promise<void> {
+  await withDailyQuotaMutex(dateKey, async () => {
+    const doc = await readDailyQuotaDoc(dateKey);
+    let changed = false;
+    for (const entry of doc.entries) {
+      if (entry.withdrawalId === withdrawalId && entry.state !== "confirmed") {
+        entry.state = "confirmed";
+        changed = true;
+      }
+    }
+    if (changed) {
+      await writeDailyQuotaDoc(doc);
+    }
+  });
+}
+
+export async function releaseDailyWithdrawalQuota(
+  withdrawalId: string,
+  dateKey = getUtcDateKey()
+): Promise<void> {
+  try {
+    await withDailyQuotaMutex(dateKey, async () => {
+      const doc = await readDailyQuotaDoc(dateKey);
+      const nextEntries = doc.entries.filter(
+        (entry) =>
+          !(entry.withdrawalId === withdrawalId && entry.state === "reserved")
+      );
+      if (nextEntries.length !== doc.entries.length) {
+        await writeDailyQuotaDoc({ ...doc, entries: nextEntries });
+      }
+    });
+  } catch {
+    // Best-effort cleanup of pre-broadcast quota reservations only
+  }
 }
 
 export async function saveServerClip(

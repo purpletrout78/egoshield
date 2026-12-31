@@ -6,27 +6,39 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildLabApproveAuthMessage,
+  buildLabRegisterAuthMessage,
   buildReadWithdrawalsAuthMessage,
+  buildReconcileWithdrawalsAuthMessage,
   buildSettleAuthMessage,
   buildSubmissionAuthMessage,
   buildWithdrawAuthMessage,
-  DEMO_LAB_AUTH_PRIVATE_JWK,
+  computeDeterministicSettlementNullifier,
   generateDeviceAuthKeypair,
   hashPayAddress,
   signCanonicalPayload,
+  stripPrivateJwkFields,
 } from "../src/lib/auth-signature";
 import { randomHex } from "../src/lib/crypto";
 import { generateShieldedKeyring } from "../src/lib/privacy-wallet";
 import {
   addServerReceipt,
   addServerSubmission,
+  confirmDailyWithdrawalQuota,
   DuplicateWithdrawalReceiptError,
   readServerSubmissions,
   readServerWithdrawals,
+  readSettlementLock,
   readWithdrawalLock,
+  reconcileAbandonedSettlementLock,
+  reconcileAbandonedWithdrawalLock,
   recordServerWithdrawalAtomic,
+  releaseDailyWithdrawalQuota,
+  releaseSettlementReservations,
   releaseWithdrawalReservations,
+  reserveDailyWithdrawalQuota,
   reserveReceiptsForWithdrawal,
+  reserveSubmissionsForSettlement,
+  transitionSettlementLocks,
   transitionWithdrawalLocks,
 } from "../src/lib/server-store";
 import type {
@@ -48,6 +60,7 @@ const savedEnv = {
   BLOB_STORE_ID: process.env.BLOB_STORE_ID,
   BSC_TESTNET_RPC_URL: process.env.BSC_TESTNET_RPC_URL,
   EGOSHIELD_LAB_API_KEY: process.env.EGOSHIELD_LAB_API_KEY,
+  EGOSHIELD_LAB_AUTH_PUBLIC_JWK: process.env.EGOSHIELD_LAB_AUTH_PUBLIC_JWK,
   EGOSHIELD_PRODUCTION_LAB_AUTH: process.env.EGOSHIELD_PRODUCTION_LAB_AUTH,
   BSC_TESTNET_RELAYER_PRIVATE_KEY: process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY,
 };
@@ -60,9 +73,12 @@ let hadPreexistingStore = false;
 let submissionsRoute!: typeof import("../src/app/api/submissions/route");
 let receiptsRoute!: typeof import("../src/app/api/receipts/route");
 let clipKeyRoute!: typeof import("../src/app/api/clips/[id]/key/route");
+let labRegisterRoute!: typeof import("../src/app/api/labs/register-key/route");
 let labApproveRoute!: typeof import("../src/app/api/labs/approve-clip/route");
 let relayerSettleRoute!: typeof import("../src/app/api/relayer-settle/route");
 let relayerWithdrawRoute!: typeof import("../src/app/api/relayer-withdraw/route");
+let reconcileWithdrawRoute!: typeof import("../src/app/api/relayer-withdraw/reconcile/route");
+let tasksRoute!: typeof import("../src/app/api/tasks/route");
 
 function restoreEnvVar(key: keyof typeof savedEnv): void {
   const original = savedEnv[key];
@@ -249,6 +265,58 @@ async function buildSignedReadHeaders(
   };
 }
 
+async function registerFreshLabOperator(options?: {
+  labKeyId?: string;
+  labAlias?: string;
+  apiKeyHeader?: string;
+}): Promise<{
+  labKeyId: string;
+  labAlias: string;
+  authPublicKeyJwk: JsonWebKey;
+  authPrivateKeyJwk: JsonWebKey;
+  response: Response;
+}> {
+  const { authPublicKeyJwk, authPrivateKeyJwk } =
+    await generateDeviceAuthKeypair();
+  const labKeyId = options?.labKeyId ?? `lab_test_${randomHex(6)}`;
+  const labAlias = options?.labAlias ?? "Confidential Lab #04";
+  const authTimestamp = Date.now();
+  const regMsg = buildLabRegisterAuthMessage({
+    labKeyId,
+    labAlias,
+    authTimestamp,
+  });
+  const registrationSignatureBase64 = await signCanonicalPayload(
+    regMsg,
+    authPrivateKeyJwk
+  );
+
+  const response = await labRegisterRoute.POST(
+    makeJsonRequest(
+      "http://localhost/api/labs/register-key",
+      "POST",
+      {
+        labKeyId,
+        labAlias,
+        publicKeyJwk: stripPrivateJwkFields(authPublicKeyJwk),
+        authTimestamp,
+        registrationSignatureBase64,
+      },
+      options?.apiKeyHeader
+        ? { "x-egoshield-lab-key": options.apiKeyHeader }
+        : {}
+    )
+  );
+
+  return {
+    labKeyId,
+    labAlias,
+    authPublicKeyJwk: stripPrivateJwkFields(authPublicKeyJwk),
+    authPrivateKeyJwk,
+    response,
+  };
+}
+
 before(async () => {
   // Enable browser-gated AnomaPay SDK + WebCrypto helpers cleanly in Node.js 22
   globalThis.window = globalThis as unknown as Window & typeof globalThis;
@@ -257,6 +325,7 @@ before(async () => {
   delete process.env.BLOB_READ_WRITE_TOKEN;
   delete process.env.BLOB_STORE_ID;
   delete process.env.EGOSHIELD_LAB_API_KEY;
+  delete process.env.EGOSHIELD_LAB_AUTH_PUBLIC_JWK;
   delete process.env.EGOSHIELD_PRODUCTION_LAB_AUTH;
   delete process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY;
   process.env.BSC_TESTNET_RPC_URL = "http://127.0.0.1:1";
@@ -275,22 +344,29 @@ before(async () => {
     submissionsRoute,
     receiptsRoute,
     clipKeyRoute,
+    labRegisterRoute,
     labApproveRoute,
     relayerSettleRoute,
     relayerWithdrawRoute,
+    reconcileWithdrawRoute,
+    tasksRoute,
   ] = await Promise.all([
     import("../src/app/api/submissions/route"),
     import("../src/app/api/receipts/route"),
     import("../src/app/api/clips/[id]/key/route"),
+    import("../src/app/api/labs/register-key/route"),
     import("../src/app/api/labs/approve-clip/route"),
     import("../src/app/api/relayer-settle/route"),
     import("../src/app/api/relayer-withdraw/route"),
+    import("../src/app/api/relayer-withdraw/reconcile/route"),
+    import("../src/app/api/tasks/route"),
   ]);
 });
 
 beforeEach(async () => {
   await resetLocalStore();
   delete process.env.EGOSHIELD_LAB_API_KEY;
+  delete process.env.EGOSHIELD_LAB_AUTH_PUBLIC_JWK;
   delete process.env.EGOSHIELD_PRODUCTION_LAB_AUTH;
   delete process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY;
 });
@@ -315,6 +391,7 @@ after(async () => {
   restoreEnvVar("BLOB_STORE_ID");
   restoreEnvVar("BSC_TESTNET_RPC_URL");
   restoreEnvVar("EGOSHIELD_LAB_API_KEY");
+  restoreEnvVar("EGOSHIELD_LAB_AUTH_PUBLIC_JWK");
   restoreEnvVar("EGOSHIELD_PRODUCTION_LAB_AUTH");
   restoreEnvVar("BSC_TESTNET_RELAYER_PRIVATE_KEY");
 });
@@ -574,7 +651,7 @@ test("8. GET /api/clips/[id]/key strictly fails closed (503, locked: true) when 
   assert.match(String(keyBody.error ?? ""), /fail-closed|unavailable/i);
 });
 
-test("9. POST /api/labs/approve-clip enforces Lab ECDSA signature (401) and EGOSHIELD_LAB_API_KEY header (401)", async () => {
+test("9. POST /api/labs/approve-clip enforces registered Lab ECDSA signature (401) and EGOSHIELD_LAB_API_KEY header (401)", async () => {
   const contributor = await generateShieldedKeyring();
   const created = await createSignedSubmission(contributor);
   assert.equal(created.response.status, 201);
@@ -588,16 +665,22 @@ test("9. POST /api/labs/approve-clip enforces Lab ECDSA signature (401) and EGOS
   );
   assert.equal(missingSigRes.status, 401);
 
-  // 9b. Forged signature signed with non-Lab ECDSA key -> 401
+  // 9b. Unregistered / rogue ECDSA key -> 401
   const rogueKeys = await generateDeviceAuthKeypair();
+  const rogueKeyId = `lab_unreg_${randomHex(5)}`;
   const ts1 = Date.now();
   const rogueSig = await signCanonicalPayload(
-    buildLabApproveAuthMessage({ submissionId: subId, authTimestamp: ts1 }),
+    buildLabApproveAuthMessage({
+      submissionId: subId,
+      labKeyId: rogueKeyId,
+      authTimestamp: ts1,
+    }),
     rogueKeys.authPrivateKeyJwk
   );
   const rogueSigRes = await labApproveRoute.POST(
     makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
       submissionId: subId,
+      labKeyId: rogueKeyId,
       authTimestamp: ts1,
       labSignatureBase64: rogueSig,
     })
@@ -605,17 +688,27 @@ test("9. POST /api/labs/approve-clip enforces Lab ECDSA signature (401) and EGOS
   assert.equal(rogueSigRes.status, 401);
 
   // 9c. When EGOSHIELD_LAB_API_KEY is configured, missing or wrong x-egoshield-lab-key returns 401
-  const validTs = Date.now();
-  const validLabSig = await signCanonicalPayload(
-    buildLabApproveAuthMessage({ submissionId: subId, authTimestamp: validTs }),
-    DEMO_LAB_AUTH_PRIVATE_JWK
-  );
-
   process.env.EGOSHIELD_LAB_API_KEY = "egoshield-prod-lab-secret-key-2026";
   try {
+    const lab = await registerFreshLabOperator({
+      apiKeyHeader: "egoshield-prod-lab-secret-key-2026",
+    });
+    assert.equal(lab.response.status, 201);
+
+    const validTs = Date.now();
+    const validLabSig = await signCanonicalPayload(
+      buildLabApproveAuthMessage({
+        submissionId: subId,
+        labKeyId: lab.labKeyId,
+        authTimestamp: validTs,
+      }),
+      lab.authPrivateKeyJwk
+    );
+
     const missingHeaderRes = await labApproveRoute.POST(
       makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
         submissionId: subId,
+        labKeyId: lab.labKeyId,
         authTimestamp: validTs,
         labSignatureBase64: validLabSig,
       })
@@ -632,6 +725,7 @@ test("9. POST /api/labs/approve-clip enforces Lab ECDSA signature (401) and EGOS
         "POST",
         {
           submissionId: subId,
+          labKeyId: lab.labKeyId,
           authTimestamp: validTs,
           labSignatureBase64: validLabSig,
         },
@@ -640,13 +734,14 @@ test("9. POST /api/labs/approve-clip enforces Lab ECDSA signature (401) and EGOS
     );
     assert.equal(wrongHeaderRes.status, 401);
 
-    // Confirm valid Lab ECDSA signature + matching x-egoshield-lab-key passes auth (reaching 503 relayer unconfigured)
+    // Confirm valid registered Lab ECDSA signature + matching x-egoshield-lab-key passes auth (reaching 503 relayer unconfigured)
     const authedRes = await labApproveRoute.POST(
       makeJsonRequest(
         "http://localhost/api/labs/approve-clip",
         "POST",
         {
           submissionId: subId,
+          labKeyId: lab.labKeyId,
           authTimestamp: validTs,
           labSignatureBase64: validLabSig,
         },
@@ -1327,27 +1422,34 @@ test("18. POST /api/relayer-settle enforces Lab-approval-first Bilateral Fair Ex
   assert.equal(approvedRes.status, 503);
 });
 
-test("19. POST /api/labs/approve-clip enforces strict fail-closed production flag EGOSHIELD_PRODUCTION_LAB_AUTH=true", async () => {
+test("19. POST /api/labs/approve-clip & /api/labs/register-key enforce strict fail-closed production flag EGOSHIELD_PRODUCTION_LAB_AUTH=true", async () => {
   const contrib = await generateShieldedKeyring();
   const created = await createSignedSubmission(contrib);
   assert.equal(created.response.status, 201);
   const subId = created.payload.id;
 
-  const ts = Date.now();
-  const validLabSig = await signCanonicalPayload(
-    buildLabApproveAuthMessage({ submissionId: subId, authTimestamp: ts }),
-    DEMO_LAB_AUTH_PRIVATE_JWK
-  );
-
-  // 19a. EGOSHIELD_PRODUCTION_LAB_AUTH=true WITHOUT EGOSHIELD_LAB_API_KEY -> strictly fail-closed 503
+  // 19a. EGOSHIELD_PRODUCTION_LAB_AUTH=true WITHOUT EGOSHIELD_LAB_API_KEY -> strictly fail-closed 503 on BOTH register-key and approve-clip
   process.env.EGOSHIELD_PRODUCTION_LAB_AUTH = "true";
   delete process.env.EGOSHIELD_LAB_API_KEY;
   try {
+    const failedReg = await registerFreshLabOperator();
+    assert.equal(failedReg.response.status, 503);
+
+    const ts = Date.now();
+    const sig = await signCanonicalPayload(
+      buildLabApproveAuthMessage({
+        submissionId: subId,
+        labKeyId: failedReg.labKeyId,
+        authTimestamp: ts,
+      }),
+      failedReg.authPrivateKeyJwk
+    );
     const misconfiguredRes = await labApproveRoute.POST(
       makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
         submissionId: subId,
+        labKeyId: failedReg.labKeyId,
         authTimestamp: ts,
-        labSignatureBase64: validLabSig,
+        labSignatureBase64: sig,
       })
     );
     const misconfiguredBody = (await misconfiguredRes.json()) as {
@@ -1356,15 +1458,37 @@ test("19. POST /api/labs/approve-clip enforces strict fail-closed production fla
     };
     assert.equal(misconfiguredRes.status, 503);
     assert.equal(misconfiguredBody.ok, false);
-    assert.match(misconfiguredBody.error ?? "", /EGOSHIELD_PRODUCTION_LAB_AUTH|EGOSHIELD_LAB_API_KEY/i);
+    assert.match(
+      misconfiguredBody.error ?? "",
+      /EGOSHIELD_PRODUCTION_LAB_AUTH|EGOSHIELD_LAB_API_KEY/i
+    );
 
-    // 19b. EGOSHIELD_PRODUCTION_LAB_AUTH=true WITH EGOSHIELD_LAB_API_KEY -> blocks missing header (401) and passes valid dual-factor auth (503 relayer unconfigured)
+    // 19b. EGOSHIELD_PRODUCTION_LAB_AUTH=true WITH EGOSHIELD_LAB_API_KEY -> blocks unauthorized registration (401) and passes valid dual-factor auth
     process.env.EGOSHIELD_LAB_API_KEY = "strict-prod-lab-key-2026";
+    const unauthReg = await registerFreshLabOperator();
+    assert.equal(unauthReg.response.status, 401);
+
+    const prodLab = await registerFreshLabOperator({
+      apiKeyHeader: "strict-prod-lab-key-2026",
+    });
+    assert.equal(prodLab.response.status, 201);
+
+    const tsProd = Date.now();
+    const prodSig = await signCanonicalPayload(
+      buildLabApproveAuthMessage({
+        submissionId: subId,
+        labKeyId: prodLab.labKeyId,
+        authTimestamp: tsProd,
+      }),
+      prodLab.authPrivateKeyJwk
+    );
+
     const noHeaderRes = await labApproveRoute.POST(
       makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
         submissionId: subId,
-        authTimestamp: ts,
-        labSignatureBase64: validLabSig,
+        labKeyId: prodLab.labKeyId,
+        authTimestamp: tsProd,
+        labSignatureBase64: prodSig,
       })
     );
     assert.equal(noHeaderRes.status, 401);
@@ -1375,8 +1499,9 @@ test("19. POST /api/labs/approve-clip enforces strict fail-closed production fla
         "POST",
         {
           submissionId: subId,
-          authTimestamp: ts,
-          labSignatureBase64: validLabSig,
+          labKeyId: prodLab.labKeyId,
+          authTimestamp: tsProd,
+          labSignatureBase64: prodSig,
         },
         { "x-egoshield-lab-key": "strict-prod-lab-key-2026" }
       )
@@ -1386,4 +1511,407 @@ test("19. POST /api/labs/approve-clip enforces strict fail-closed production fla
     delete process.env.EGOSHIELD_PRODUCTION_LAB_AUTH;
     delete process.env.EGOSHIELD_LAB_API_KEY;
   }
+});
+
+test("20. Zero hardcoded Lab signing private keys in git + POST /api/labs/register-key rejects private JWKs (400) and key-ID hijacking (403)", async () => {
+  const authSigSource = await fs.readFile(
+    path.join(PROJECT_ROOT, "src", "lib", "auth-signature.ts"),
+    "utf8"
+  );
+
+  // Static security invariant: ZERO hardcoded Lab private signing keys anywhere in auth-signature.ts
+  assert.equal(
+    authSigSource.includes("DEMO_LAB_AUTH_PRIVATE_JWK"),
+    false,
+    "src/lib/auth-signature.ts must NEVER contain DEMO_LAB_AUTH_PRIVATE_JWK"
+  );
+  assert.equal(
+    authSigSource.includes("DEMO_LAB_AUTH_PUBLIC_JWK"),
+    false,
+    "src/lib/auth-signature.ts must NEVER contain DEMO_LAB_AUTH_PUBLIC_JWK"
+  );
+  assert.equal(
+    /\bd\s*:\s*["'][A-Za-z0-9_-]{20,}["']/.test(authSigSource),
+    false,
+    "src/lib/auth-signature.ts must contain ZERO literal ECDSA private key ('d') parameters"
+  );
+
+  // Runtime invariant: attempting to upload a private JWK (with 'd') to /api/labs/register-key is rejected with 400
+  const kpA = await generateDeviceAuthKeypair();
+  const labKeyId = `lab_reg_${randomHex(5)}`;
+  const ts1 = Date.now();
+  const sig1 = await signCanonicalPayload(
+    buildLabRegisterAuthMessage({
+      labKeyId,
+      labAlias: "Lab Alpha",
+      authTimestamp: ts1,
+    }),
+    kpA.authPrivateKeyJwk
+  );
+
+  const privKeyUploadRes = await labRegisterRoute.POST(
+    makeJsonRequest("http://localhost/api/labs/register-key", "POST", {
+      labKeyId,
+      labAlias: "Lab Alpha",
+      publicKeyJwk: kpA.authPrivateKeyJwk, // deliberately includes private 'd'
+      authTimestamp: ts1,
+      registrationSignatureBase64: sig1,
+    })
+  );
+  assert.equal(privKeyUploadRes.status, 400);
+
+  // Valid public-only registration succeeds (201)
+  const validRegRes = await labRegisterRoute.POST(
+    makeJsonRequest("http://localhost/api/labs/register-key", "POST", {
+      labKeyId,
+      labAlias: "Lab Alpha",
+      publicKeyJwk: stripPrivateJwkFields(kpA.authPublicKeyJwk),
+      authTimestamp: ts1,
+      registrationSignatureBase64: sig1,
+    })
+  );
+  assert.equal(validRegRes.status, 201);
+
+  // Second Lab trying to hijack the same labKeyId with a different public key -> 403 Forbidden
+  const kpB = await generateDeviceAuthKeypair();
+  const ts2 = Date.now();
+  const sig2 = await signCanonicalPayload(
+    buildLabRegisterAuthMessage({
+      labKeyId,
+      labAlias: "Attacker Lab",
+      authTimestamp: ts2,
+    }),
+    kpB.authPrivateKeyJwk
+  );
+  const hijackRes = await labRegisterRoute.POST(
+    makeJsonRequest("http://localhost/api/labs/register-key", "POST", {
+      labKeyId,
+      labAlias: "Attacker Lab",
+      publicKeyJwk: stripPrivateJwkFields(kpB.authPublicKeyJwk),
+      authTimestamp: ts2,
+      registrationSignatureBase64: sig2,
+    })
+  );
+  assert.equal(hijackRes.status, 403);
+});
+
+test("21. Distributed concurrent settlement reservations block overlapping batches + deterministic timestamp-free nullifier invariance", async () => {
+  const payAddr = "anoma1_deterministic_test_payaddress";
+  const nullifierT1 = await computeDeterministicSettlementNullifier({
+    submissionIds: ["sub_b", "sub_a"],
+    recipientPayAddress: payAddr,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const nullifierT2 = await computeDeterministicSettlementNullifier({
+    submissionIds: ["sub_a", "sub_b"],
+    recipientPayAddress: payAddr,
+  });
+
+  // Deterministic & order-independent: identical nullifier across timestamps and input order
+  assert.equal(nullifierT1, nullifierT2);
+  assert.match(nullifierT1, /^[0-9a-f]{64}$/);
+
+  // Concurrent overlapping settlement lock race ([sub_1, sub_2] vs [sub_1])
+  const [resA, resB] = await Promise.all([
+    reserveSubmissionsForSettlement(
+      ["sub_race_1", "sub_race_2"],
+      "stl_A",
+      nullifierT1
+    ),
+    reserveSubmissionsForSettlement(["sub_race_1"], "stl_B", nullifierT1),
+  ]);
+  assert.notEqual(resA.ok, resB.ok);
+
+  const winner = resA.ok ? "stl_A" : "stl_B";
+  const lock1 = await readSettlementLock("sub_race_1");
+  const lock2 = await readSettlementLock("sub_race_2");
+  assert.equal(lock1?.settlementId, winner);
+  assert.equal(lock1?.state, "approving");
+  assert.equal(lock1?.nullifierHash, nullifierT1);
+  if (winner === "stl_B") {
+    assert.equal(lock2, null);
+  }
+
+  // Settlement lock FSM: broadcast_pending and settled are NEVER released
+  await transitionSettlementLocks(["sub_race_1"], winner, "broadcast_pending");
+  await releaseSettlementReservations(["sub_race_1"], winner);
+  assert.equal((await readSettlementLock("sub_race_1"))?.state, "broadcast_pending");
+
+  const txHash = `0x${randomHex(32)}`;
+  await transitionSettlementLocks(["sub_race_1"], winner, "settled", txHash);
+  await releaseSettlementReservations(["sub_race_1"], winner);
+  const settledLock = await readSettlementLock("sub_race_1");
+  assert.equal(settledLock?.state, "settled");
+  assert.equal(settledLock?.txHash, txHash);
+});
+
+test("22. Abandoned lock reconciliation safely recovers stale pre-broadcast locks, promotes mined locks, and fails closed on RPC error or indeterminate broadcast", async () => {
+  const nullifier = `0x${randomHex(32)}`;
+  const futureMs = Date.now() + 20 * 60 * 1000;
+
+  // 22a. Fresh pre-broadcast lock stays active
+  const rFresh = `rcpt_rec_fresh_${randomHex(4)}`;
+  await reserveReceiptsForWithdrawal([rFresh], "wd_rec_1", nullifier);
+  const freshOut = await reconcileAbandonedWithdrawalLock({
+    receiptId: rFresh,
+    checkOnChainUsed: async () => false,
+  });
+  assert.equal(freshOut.action, "still_active");
+
+  // 22b. Stale pre-broadcast lock with RPC outage -> strictly fails closed (lock kept!)
+  const rpcOut = await reconcileAbandonedWithdrawalLock({
+    receiptId: rFresh,
+    checkOnChainUsed: async () => {
+      throw new Error("BSC RPC timeout");
+    },
+    nowMs: futureMs,
+  });
+  assert.equal(rpcOut.action, "rpc_unavailable_kept_locked");
+  assert.ok(await readWithdrawalLock(rFresh));
+
+  // 22c. Stale pre-broadcast lock NOT used on-chain -> safely released
+  const releasedOut = await reconcileAbandonedWithdrawalLock({
+    receiptId: rFresh,
+    checkOnChainUsed: async () => false,
+    nowMs: futureMs,
+  });
+  assert.equal(releasedOut.action, "released_abandoned");
+  assert.equal(await readWithdrawalLock(rFresh), null);
+
+  // 22d. Stale broadcast_pending lock that WAS mined on-chain -> promoted to confirmed (never double-paid!)
+  const rMined = `rcpt_rec_mined_${randomHex(4)}`;
+  await reserveReceiptsForWithdrawal([rMined], "wd_rec_2", nullifier);
+  await transitionWithdrawalLocks([rMined], "wd_rec_2", "broadcast_pending");
+  const promotedOut = await reconcileAbandonedWithdrawalLock({
+    receiptId: rMined,
+    checkOnChainUsed: async () => true,
+    nowMs: futureMs,
+  });
+  assert.equal(promotedOut.action, "promoted_finalized");
+  assert.equal((await readWithdrawalLock(rMined))?.state, "confirmed");
+
+  // 22e. Stale broadcast_pending lock with indeterminate mempool state -> stays locked fail-closed
+  const rIndet = `rcpt_rec_indet_${randomHex(4)}`;
+  await reserveReceiptsForWithdrawal([rIndet], "wd_rec_3", nullifier);
+  await transitionWithdrawalLocks([rIndet], "wd_rec_3", "broadcast_pending");
+  const indetOut = await reconcileAbandonedWithdrawalLock({
+    receiptId: rIndet,
+    checkOnChainUsed: async () => false,
+    getTxReceiptStatus: async () => "not_found",
+    nowMs: futureMs,
+  });
+  assert.equal(indetOut.action, "kept_locked_indeterminate");
+  assert.equal((await readWithdrawalLock(rIndet))?.state, "broadcast_pending");
+
+  // 22f. Stale broadcast_pending settlement lock with CONFIRMED on-chain revert -> safely released
+  const sRev = `sub_rec_rev_${randomHex(4)}`;
+  const revTxHash = `0x${randomHex(32)}`;
+  await reserveSubmissionsForSettlement([sRev], "stl_rec_1", randomHex(32));
+  await transitionSettlementLocks([sRev], "stl_rec_1", "broadcast_pending", revTxHash);
+  const revOut = await reconcileAbandonedSettlementLock({
+    submissionId: sRev,
+    checkOnChainUsed: async () => false,
+    getTxReceiptStatus: async (hash) =>
+      hash === revTxHash ? "reverted" : "not_found",
+    nowMs: futureMs,
+  });
+  assert.equal(revOut.action, "released_confirmed_revert");
+  assert.equal(await readSettlementLock(sRev), null);
+});
+
+test("23. Atomic cross-instance daily withdrawal quota blocks concurrent cap-bypass races on both per-account (0.01 tBNB) and global (0.025 tBNB) limits", async () => {
+  const dateKey = "2026-12-31";
+  const accountHash = await hashPayAddress("anoma1_quota_race_account");
+
+  // 23a. Fire 3 concurrent 0.005 tBNB reservations against a 0.01 tBNB daily account cap -> at most 2 succeed, 1 rejected
+  const accountRace = await Promise.all([
+    reserveDailyWithdrawalQuota({
+      withdrawalId: "wd_q_acc_1",
+      sourcePayAddressHash: accountHash,
+      amountBnb: 0.005,
+      maxAccountCount: 10,
+      maxAccountBnb: 0.01,
+      maxGlobalBnb: 0.025,
+      dateKey,
+    }),
+    reserveDailyWithdrawalQuota({
+      withdrawalId: "wd_q_acc_2",
+      sourcePayAddressHash: accountHash,
+      amountBnb: 0.005,
+      maxAccountCount: 10,
+      maxAccountBnb: 0.01,
+      maxGlobalBnb: 0.025,
+      dateKey,
+    }),
+    reserveDailyWithdrawalQuota({
+      withdrawalId: "wd_q_acc_3",
+      sourcePayAddressHash: accountHash,
+      amountBnb: 0.005,
+      maxAccountCount: 10,
+      maxAccountBnb: 0.01,
+      maxGlobalBnb: 0.025,
+      dateKey,
+    }),
+  ]);
+
+  const accSucceeded = accountRace.filter((r) => r.ok);
+  const accRejected = accountRace.filter((r) => !r.ok);
+  assert.equal(accSucceeded.length, 2);
+  assert.equal(accRejected.length, 1);
+  if (!accRejected[0].ok) {
+    assert.equal(accRejected[0].reason, "account_bnb_cap");
+  }
+
+  // Confirm one reservation and release the other pre-broadcast reservation -> confirmed stays counted, released frees 0.005
+  const confirmedId = accountRace[0].ok ? "wd_q_acc_1" : "wd_q_acc_2";
+  const releasedId = accountRace[0].ok
+    ? accountRace[1].ok
+      ? "wd_q_acc_2"
+      : "wd_q_acc_3"
+    : "wd_q_acc_3";
+  await confirmDailyWithdrawalQuota(confirmedId, dateKey);
+  await releaseDailyWithdrawalQuota(confirmedId, dateKey); // MUST NOT release confirmed
+  await releaseDailyWithdrawalQuota(releasedId, dateKey); // Releases pre-broadcast reserved
+
+  // 23b. Global cap race: 0.005 already confirmed; fire 5 concurrent 0.005 tBNB reservations from 5 distinct accounts against 0.025 global cap -> exactly 4 succeed, 1 blocked!
+  const globalRace = await Promise.all(
+    [1, 2, 3, 4, 5].map(async (idx) =>
+      reserveDailyWithdrawalQuota({
+        withdrawalId: `wd_q_glob_${idx}`,
+        sourcePayAddressHash: await hashPayAddress(`anoma1_glob_acct_${idx}`),
+        amountBnb: 0.005,
+        maxAccountCount: 10,
+        maxAccountBnb: 0.01,
+        maxGlobalBnb: 0.025,
+        dateKey,
+      })
+    )
+  );
+
+  const globSucceeded = globalRace.filter((r) => r.ok);
+  const globRejected = globalRace.filter((r) => !r.ok);
+  assert.equal(globSucceeded.length, 4);
+  assert.equal(globRejected.length, 1);
+  if (!globRejected[0].ok) {
+    assert.equal(globRejected[0].reason, "global_bnb_cap");
+  }
+});
+
+test("24. POST /api/relayer-withdraw/reconcile enforces ECDSA auth & ownership + multi-Lab custom bounty isolation prevents Lab B from approving Lab A's bounty", async () => {
+  // 24a. Reconcile endpoint auth (401) & ownership (403)
+  const contribA = await generateShieldedKeyring();
+  const contribB = await generateShieldedKeyring();
+  await createSignedSubmission(contribA);
+  await createSignedSubmission(contribB);
+
+  const rcptB = buildSettlementReceipt({
+    id: `rcpt_b_iso_${randomHex(4)}`,
+    recipientPayAddress: contribB.payAddress,
+  });
+  await addServerReceipt(rcptB);
+
+  const unauthRecRes = await reconcileWithdrawRoute.POST(
+    makeJsonRequest("http://localhost/api/relayer-withdraw/reconcile", "POST", {
+      receiptIds: [rcptB.id],
+    })
+  );
+  assert.equal(unauthRecRes.status, 401);
+
+  const tsRec = Date.now();
+  const sigAForB = await signCanonicalPayload(
+    buildReconcileWithdrawalsAuthMessage({
+      payAddress: contribA.payAddress,
+      receiptIds: [rcptB.id],
+      authTimestamp: tsRec,
+    }),
+    contribA.authPrivateKeyJwk!
+  );
+  const crossRecRes = await reconcileWithdrawRoute.POST(
+    makeJsonRequest("http://localhost/api/relayer-withdraw/reconcile", "POST", {
+      receiptIds: [rcptB.id],
+      sourcePayAddress: contribA.payAddress,
+      authTimestamp: tsRec,
+      authSignatureBase64: sigAForB,
+    })
+  );
+  assert.equal(crossRecRes.status, 403);
+
+  // 24b. Multi-Lab custom bounty isolation: Lab A creates a custom bounty bound to labKeyA; Lab B cannot approve clips on Lab A's bounty (403)!
+  const labA = await registerFreshLabOperator({ labAlias: "Robotics Lab Alpha" });
+  const labB = await registerFreshLabOperator({ labAlias: "Robotics Lab Beta" });
+  assert.equal(labA.response.status, 201);
+  assert.equal(labB.response.status, 201);
+
+  const createTaskRes = await tasksRoute.POST(
+    makeJsonRequest("http://localhost/api/tasks", "POST", {
+      title: "Precision Cable Sorting POV",
+      category: "Workshop",
+      labAlias: labA.labAlias,
+      ratePerMinUsd: 0.8,
+      minDurationSec: 10,
+      maxDurationSec: 90,
+      targetMinutes: 30,
+      description: "First-person sorting of USB and power cables on a clean workbench.",
+      framingGuidelines: ["Keep both hands visible", "Avoid screens"],
+      privacyProtocol: "Nym + AnomaPay",
+      labKeyId: labA.labKeyId,
+      labAuthPublicKeyJwk: labA.authPublicKeyJwk,
+    })
+  );
+  assert.equal(createTaskRes.status, 201);
+  const createdTaskBody = (await createTaskRes.json()) as {
+    task: { id: string; labKeyId?: string };
+  };
+  assert.equal(createdTaskBody.task.labKeyId, labA.labKeyId);
+
+  const subForLabA = await createSignedSubmission(contribA, {
+    taskId: createdTaskBody.task.id,
+    taskTitle: "Precision Cable Sorting POV",
+    labAlias: labA.labAlias,
+  });
+  assert.equal(subForLabA.response.status, 201);
+
+  // Lab B tries to approve a clip submitted to Lab A's bounty -> 403 Forbidden!
+  const tsB = Date.now();
+  const sigB = await signCanonicalPayload(
+    buildLabApproveAuthMessage({
+      submissionId: subForLabA.payload.id,
+      labKeyId: labB.labKeyId,
+      authTimestamp: tsB,
+    }),
+    labB.authPrivateKeyJwk
+  );
+  const labBCrossRes = await labApproveRoute.POST(
+    makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
+      submissionId: subForLabA.payload.id,
+      labKeyId: labB.labKeyId,
+      authTimestamp: tsB,
+      labSignatureBase64: sigB,
+    })
+  );
+  assert.equal(labBCrossRes.status, 403);
+  assert.match(
+    String(((await labBCrossRes.json()) as { error?: string }).error ?? ""),
+    /owned by Lab key/i
+  );
+
+  // Lab A (owning Lab) signs approval -> passes auth & ownership (reaches 503 unconfigured relayer)
+  const tsA = Date.now();
+  const sigA = await signCanonicalPayload(
+    buildLabApproveAuthMessage({
+      submissionId: subForLabA.payload.id,
+      labKeyId: labA.labKeyId,
+      authTimestamp: tsA,
+    }),
+    labA.authPrivateKeyJwk
+  );
+  const labAOwnerRes = await labApproveRoute.POST(
+    makeJsonRequest("http://localhost/api/labs/approve-clip", "POST", {
+      submissionId: subForLabA.payload.id,
+      labKeyId: labA.labKeyId,
+      authTimestamp: tsA,
+      labSignatureBase64: sigA,
+    })
+  );
+  assert.equal(labAOwnerRes.status, 503);
 });

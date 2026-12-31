@@ -12,6 +12,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
 import {
   buildSettleAuthMessage,
+  computeDeterministicSettlementNullifier,
   isFreshTimestamp,
   isValidEcP256PublicJwk,
   stripPrivateJwkFields,
@@ -28,6 +29,9 @@ import {
   PrivateBlobConfigurationError,
   readServerSubmissions,
   readServerTasks,
+  releaseSettlementReservations,
+  reserveSubmissionsForSettlement,
+  transitionSettlementLocks,
 } from "@/lib/server-store";
 import type {
   PrivacyProtocol,
@@ -207,6 +211,9 @@ export async function POST(request: Request) {
   const authTimestamp = body.authTimestamp as number;
 
   let acquiredLock = false;
+  let durableSettlementId: string | null = null;
+  let durableReservedIds: string[] = [];
+  let broadcastStarted = false;
   try {
     const [allSubmissions, allTasks] = await Promise.all([
       readServerSubmissions(),
@@ -367,13 +374,33 @@ export async function POST(request: Request) {
       .map((s) => s.contentCommitmentSha256)
       .sort();
     const contentRoot = sha256(JSON.stringify(sortedContentCommitments));
-    const nullifierHash = sha256(
-      JSON.stringify({
-        submissionIds,
-        recipientPayAddress,
-        settledAt,
-      })
+    // Deterministic, timestamp-FREE nullifier guarantees idempotent replay protection on-chain
+    const nullifierHash = await computeDeterministicSettlementNullifier({
+      submissionIds,
+      recipientPayAddress,
+    });
+
+    // Durable Cross-Instance Per-Submission Lock BEFORE pre-flight or broadcast
+    const candidateSettlementId = `stl_${randomBytes(8).toString("hex")}`;
+    const reservation = await reserveSubmissionsForSettlement(
+      submissionIds,
+      candidateSettlementId,
+      nullifierHash
     );
+    if (!reservation.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          configured: true,
+          contractAddress: EGOSHIELD_POOL_ADDRESS,
+          error: `Submission '${reservation.conflictingSubmissionId}' is already locked for approval or settlement by another request.`,
+        },
+        { status: 409, headers: NO_STORE_HEADERS }
+      );
+    }
+    durableSettlementId = candidateSettlementId;
+    durableReservedIds = reservation.reservedIds;
+
     const poolCommitment = sha256(
       JSON.stringify({
         protocol: PROTOCOL,
@@ -423,6 +450,12 @@ export async function POST(request: Request) {
     });
 
     if (alreadyUsed) {
+      await transitionSettlementLocks(
+        durableReservedIds,
+        durableSettlementId,
+        "settled"
+      );
+      broadcastStarted = true;
       return NextResponse.json(
         {
           ok: false,
@@ -433,6 +466,14 @@ export async function POST(request: Request) {
         { status: 409, headers: NO_STORE_HEADERS }
       );
     }
+
+    // Point of no return: advance durable lock to broadcast_pending BEFORE writeContract
+    await transitionSettlementLocks(
+      durableReservedIds,
+      durableSettlementId,
+      "broadcast_pending"
+    );
+    broadcastStarted = true;
 
     const txHash = await walletClient.writeContract({
       address: EGOSHIELD_POOL_ADDRESS,
@@ -464,6 +505,13 @@ export async function POST(request: Request) {
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
+
+    await transitionSettlementLocks(
+      durableReservedIds,
+      durableSettlementId,
+      "settled",
+      txHash
+    );
 
     const receipt: SettlementReceipt = {
       id: `rcpt_${randomBytes(8).toString("hex")}`,
@@ -548,6 +596,9 @@ export async function POST(request: Request) {
       { status: 500, headers: NO_STORE_HEADERS }
     );
   } finally {
+    if (!broadcastStarted && durableSettlementId && durableReservedIds.length > 0) {
+      await releaseSettlementReservations(durableReservedIds, durableSettlementId);
+    }
     if (acquiredLock) {
       for (const id of submissionIds) {
         inFlightSettlementSubmissionIds.delete(id);

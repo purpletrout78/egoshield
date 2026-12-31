@@ -29,10 +29,13 @@ import {
 } from "lucide-react";
 import {
   buildLabApproveAuthMessage,
-  DEMO_LAB_AUTH_PRIVATE_JWK,
+  buildLabRegisterAuthMessage,
+  generateDeviceAuthKeypair,
+  isValidEcP256PublicJwk,
   signCanonicalPayload,
+  stripPrivateJwkFields,
 } from "@/lib/auth-signature";
-import { decryptVideoBlob } from "@/lib/crypto";
+import { decryptVideoBlob, randomHex } from "@/lib/crypto";
 import { unwrapAesKeyWithLabPrivateKey } from "@/lib/lab-keys";
 import {
   addReceipt,
@@ -199,10 +202,83 @@ function renderFairExchangeBadge(sub: SubmissionRecord) {
   );
 }
 
+interface LabOperatorIdentity {
+  labKeyId: string;
+  authPublicKeyJwk: JsonWebKey;
+  authPrivateKeyJwk: JsonWebKey;
+  createdAt: string;
+}
+
+interface LabAuthPolicySummary {
+  productionStrict: boolean;
+  apiKeyRequired: boolean;
+  configuredEnvPublicKey: boolean;
+  openSandboxEnrollment: boolean;
+}
+
+const LAB_IDENTITY_STORAGE_KEY = "egoshield_lab_operator_identity_v1";
+
+function loadStoredLabIdentity(): LabOperatorIdentity | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LAB_IDENTITY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LabOperatorIdentity>;
+    if (
+      typeof parsed.labKeyId === "string" &&
+      parsed.labKeyId.length >= 6 &&
+      isValidEcP256PublicJwk(parsed.authPublicKeyJwk) &&
+      parsed.authPrivateKeyJwk &&
+      typeof parsed.authPrivateKeyJwk.d === "string"
+    ) {
+      return {
+        labKeyId: parsed.labKeyId,
+        authPublicKeyJwk: stripPrivateJwkFields(parsed.authPublicKeyJwk),
+        authPrivateKeyJwk: parsed.authPrivateKeyJwk,
+        createdAt: parsed.createdAt || new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredLabIdentity(identity: LabOperatorIdentity): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      LAB_IDENTITY_STORAGE_KEY,
+      JSON.stringify(identity)
+    );
+  } catch {
+    // Ignore restricted localStorage
+  }
+}
+
+async function createFreshLabIdentity(): Promise<LabOperatorIdentity> {
+  const { authPublicKeyJwk, authPrivateKeyJwk } =
+    await generateDeviceAuthKeypair();
+  const identity: LabOperatorIdentity = {
+    labKeyId: `lab_${randomHex(8)}`,
+    authPublicKeyJwk: stripPrivateJwkFields(authPublicKeyJwk),
+    authPrivateKeyJwk,
+    createdAt: new Date().toISOString(),
+  };
+  saveStoredLabIdentity(identity);
+  return identity;
+}
+
 export default function LabsPage() {
   // Compact collapsible Create New Bounty panel state
   const [createFormOpen, setCreateFormOpen] = useState<boolean>(false);
   const [labKeyPanelOpen, setLabKeyPanelOpen] = useState<boolean>(false);
+  const [labIdentity, setLabIdentity] = useState<LabOperatorIdentity | null>(
+    null
+  );
+  const [labKeyRegistered, setLabKeyRegistered] = useState<boolean>(false);
+  const [labAuthPolicy, setLabAuthPolicy] =
+    useState<LabAuthPolicySummary | null>(null);
   const [labApiKey, setLabApiKey] = useState<string>(() => {
     if (typeof window === "undefined") return "";
     try {
@@ -290,11 +366,125 @@ export default function LabsPage() {
     }
   }, []);
 
+  const ensureLabIdentityRegistered = useCallback(
+    async (aliasOverride?: string): Promise<LabOperatorIdentity> => {
+      let identity = labIdentity ?? loadStoredLabIdentity();
+      if (!identity) {
+        identity = await createFreshLabIdentity();
+        setLabIdentity(identity);
+      }
+
+      const authTimestamp = Date.now();
+      const effectiveAlias = (aliasOverride ?? labAlias).trim() || "Robotics Lab";
+      const regMsg = buildLabRegisterAuthMessage({
+        labKeyId: identity.labKeyId,
+        labAlias: effectiveAlias,
+        authTimestamp,
+      });
+      const registrationSignatureBase64 = await signCanonicalPayload(
+        regMsg,
+        identity.authPrivateKeyJwk
+      );
+
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (labApiKey.trim()) {
+        headers["x-egoshield-lab-key"] = labApiKey.trim();
+      }
+
+      const res = await fetch("/api/labs/register-key", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          labKeyId: identity.labKeyId,
+          labAlias: effectiveAlias,
+          publicKeyJwk: stripPrivateJwkFields(identity.authPublicKeyJwk),
+          authTimestamp,
+          registrationSignatureBase64,
+        }),
+      });
+
+      let regPayload: {
+        ok?: boolean;
+        error?: string;
+        authPolicy?: LabAuthPolicySummary;
+      } = {};
+      try {
+        regPayload = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          authPolicy?: LabAuthPolicySummary;
+        };
+      } catch {
+        regPayload = {};
+      }
+
+      if (regPayload.authPolicy) {
+        setLabAuthPolicy(regPayload.authPolicy);
+      }
+
+      if (!res.ok || !regPayload.ok) {
+        if (
+          res.status === 401 &&
+          (regPayload.error?.toLowerCase().includes("x-egoshield-lab-key") ??
+            false)
+        ) {
+          setLabKeyPanelOpen(true);
+        }
+        throw new Error(
+          regPayload.error ||
+            `Failed to register Lab ECDSA public key (HTTP ${res.status}).`
+        );
+      }
+
+      setLabKeyRegistered(true);
+      return identity;
+    },
+    [labIdentity, labAlias, labApiKey]
+  );
+
+  const handleRotateLabIdentity = useCallback(async () => {
+    const fresh = await createFreshLabIdentity();
+    setLabIdentity(fresh);
+    setLabKeyRegistered(false);
+  }, []);
+
   useEffect(() => {
     setTasks(loadTasks());
     setSubmissions(loadSubmissions());
     setReceipts(loadReceipts());
     void refreshConsoleData();
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        let identity = loadStoredLabIdentity();
+        if (!identity) {
+          identity = await createFreshLabIdentity();
+        }
+        if (!cancelled) {
+          setLabIdentity(identity);
+        }
+        const policyRes = await fetch("/api/labs/register-key", {
+          cache: "no-store",
+        });
+        if (policyRes.ok) {
+          const data = (await policyRes.json()) as {
+            authPolicy?: LabAuthPolicySummary;
+          };
+          if (!cancelled && data.authPolicy) {
+            setLabAuthPolicy(data.authPolicy);
+          }
+        }
+      } catch {
+        // Non-blocking initialization
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [refreshConsoleData]);
 
   // Revoke decrypted object URL on change or unmount
@@ -633,14 +823,16 @@ export default function LabsPage() {
     setApproveError(null);
 
     try {
+      const identity = await ensureLabIdentityRegistered(sub.labAlias);
       const authTimestamp = Date.now();
       const authMessage = buildLabApproveAuthMessage({
         submissionId: sub.id,
+        labKeyId: identity.labKeyId,
         authTimestamp,
       });
       const labSignatureBase64 = await signCanonicalPayload(
         authMessage,
-        DEMO_LAB_AUTH_PRIVATE_JWK
+        identity.authPrivateKeyJwk
       );
 
       const headers: Record<string, string> = {
@@ -655,6 +847,7 @@ export default function LabsPage() {
         headers,
         body: JSON.stringify({
           submissionId: sub.id,
+          labKeyId: identity.labKeyId,
           authTimestamp,
           labSignatureBase64,
         }),
@@ -777,6 +970,14 @@ export default function LabsPage() {
 
     setIsCreatingBounty(true);
     try {
+      let identity: LabOperatorIdentity | null = null;
+      try {
+        identity = await ensureLabIdentityRegistered(labAlias.trim());
+      } catch {
+        // If production key is required and not yet entered, keep local identity public key unset
+        identity = labIdentity ?? loadStoredLabIdentity();
+      }
+
       const { task: saved, storageMode: nextMode } = await createTaskOnBackend({
         title: title.trim(),
         category,
@@ -791,6 +992,14 @@ export default function LabsPage() {
             ? guidelines
             : ["Keep hands centered in POV frame"],
         privacyProtocol: DEFAULT_PRIVACY_PROTOCOL,
+        ...(identity
+          ? {
+              labKeyId: identity.labKeyId,
+              labAuthPublicKeyJwk: stripPrivateJwkFields(
+                identity.authPublicKeyJwk
+              ),
+            }
+          : {}),
       });
 
       setStorageMode(nextMode);
@@ -887,6 +1096,51 @@ export default function LabsPage() {
           </div>
         </div>
       </div>
+
+      {/* Multi-Lab Browser-Local ECDSA Identity & Sandbox Status Notice */}
+      <section className="mt-5 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-500/35">
+                <ShieldCheck className="h-3 w-3 shrink-0" />
+                <span>
+                  Device-Local Lab Key:{" "}
+                  {labIdentity ? labIdentity.labKeyId : "Initializing..."}
+                </span>
+              </span>
+              {labAuthPolicy?.openSandboxEnrollment !== false ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200 ring-1 ring-amber-500/35">
+                  <ShieldAlert className="h-3 w-3 shrink-0" />
+                  <span>Open Multi-Lab Sandbox (Not Production-Locked)</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-cyan-200 ring-1 ring-cyan-500/35">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  <span>Production Lab Auth Enforced</span>
+                </span>
+              )}
+              {labKeyRegistered && (
+                <span className="font-mono text-[11px] text-zinc-400">
+                  Public JWK registered
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-zinc-400">
+              {labAuthPolicy?.openSandboxEnrollment !== false
+                ? "Zero signing private keys are stored in the repository. Each Robotics Lab generates its own ECDSA P-256 keypair locally in-browser and registers only its public JWK. Open multi-Lab enrollment is enabled for live testing and is not production-ready until EGOSHIELD_PRODUCTION_LAB_AUTH=true and EGOSHIELD_LAB_API_KEY are configured on the server."
+                : "Strict production authentication is active: only Labs authorized with EGOSHIELD_LAB_API_KEY or a pre-provisioned public JWK can register keys or approve payouts."}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRotateLabIdentity()}
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] font-semibold text-zinc-300 transition hover:border-amber-500/50 hover:text-amber-200"
+          >
+            Rotate Lab Key
+          </button>
+        </div>
+      </section>
 
       {/* Optional Production Lab Operator API Key Drawer (Session-Only Memory) */}
       {labKeyPanelOpen && (
