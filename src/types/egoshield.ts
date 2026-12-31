@@ -129,6 +129,20 @@ export interface SettlementReceipt {
   selectiveDisclosureProof: string; // JSON-serializable proof hash for tax/audit
 }
 
+export interface WithdrawalRecord {
+  id: string;
+  withdrawnAt: string;
+  recipientWalletAddress: string;
+  sourcePayAddress: string;
+  amountUsd: number;
+  amountBnb: number;
+  txHash: string;
+  blockNumber?: number;
+  chainId: number;
+  explorerUrl: string;
+  receiptIds: string[];
+}
+
 export interface OnChainSettlementEntry {
   nullifierHash: string;
   poolCommitment: string;

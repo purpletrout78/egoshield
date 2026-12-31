@@ -11,17 +11,20 @@ import type {
   PrivacyProtocol,
   SettlementReceipt,
   SubmissionRecord,
+  WithdrawalRecord,
 } from "@/types/egoshield";
 
 const BLOB_TASKS_PATH = "egoshield/tasks.json";
 const BLOB_SUBMISSIONS_PATH = "egoshield/submissions.json";
 const BLOB_RECEIPTS_PATH = "egoshield/receipts.json";
+const BLOB_WITHDRAWALS_PATH = "egoshield/withdrawals.json";
 const BLOB_CLIPS_PREFIX = "egoshield/clips";
 
 const LOCAL_STORE_DIR = "/tmp/egoshield-store";
 const LOCAL_TASKS_FILE = path.join(LOCAL_STORE_DIR, "tasks.json");
 const LOCAL_SUBMISSIONS_FILE = path.join(LOCAL_STORE_DIR, "submissions.json");
 const LOCAL_RECEIPTS_FILE = path.join(LOCAL_STORE_DIR, "receipts.json");
+const LOCAL_WITHDRAWALS_FILE = path.join(LOCAL_STORE_DIR, "withdrawals.json");
 const LOCAL_CLIPS_DIR = path.join(LOCAL_STORE_DIR, "clips");
 
 const LEGACY_MOCK_TASK_IDS: ReadonlySet<string> = new Set([
@@ -327,6 +330,32 @@ export async function addServerReceipt(
   );
 
   await writeJsonState(BLOB_RECEIPTS_PATH, LOCAL_RECEIPTS_FILE, updated);
+  return updated;
+}
+
+export async function readServerWithdrawals(): Promise<WithdrawalRecord[]> {
+  const stored = await readJsonState<WithdrawalRecord[]>(
+    BLOB_WITHDRAWALS_PATH,
+    LOCAL_WITHDRAWALS_FILE
+  );
+  if (!Array.isArray(stored)) {
+    return [];
+  }
+  return [...stored].sort(
+    (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
+  );
+}
+
+export async function addServerWithdrawal(
+  record: WithdrawalRecord
+): Promise<WithdrawalRecord[]> {
+  const existing = await readServerWithdrawals();
+  const deduped = existing.filter((item) => item.id !== record.id);
+  const updated = [record, ...deduped].sort(
+    (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
+  );
+
+  await writeJsonState(BLOB_WITHDRAWALS_PATH, LOCAL_WITHDRAWALS_FILE, updated);
   return updated;
 }
 

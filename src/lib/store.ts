@@ -14,6 +14,7 @@ import type {
   SettlementReceipt,
   ShieldedKeyring,
   SubmissionRecord,
+  WithdrawalRecord,
 } from "@/types/egoshield";
 
 export const BNB_USD_RATE = 620;
@@ -23,6 +24,7 @@ const STORAGE_KEYS = {
   submissions: "egoshield_submissions_v1",
   keyring: "egoshield_keyring_v1",
   receipts: "egoshield_receipts_v1",
+  withdrawals: "egoshield_withdrawals_v1",
 } as const;
 
 const LEGACY_MOCK_TASK_IDS: ReadonlySet<string> = new Set([
@@ -276,6 +278,43 @@ export function addReceipt(receipt: SettlementReceipt): SettlementReceipt[] {
   );
   writeStorage(STORAGE_KEYS.receipts, updated);
   return updated;
+}
+
+export function loadWithdrawals(): WithdrawalRecord[] {
+  const stored = readStorage<WithdrawalRecord[]>(STORAGE_KEYS.withdrawals, []);
+  if (!Array.isArray(stored)) {
+    return [];
+  }
+  return [...stored].sort(
+    (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
+  );
+}
+
+export function addWithdrawalLocal(
+  record: WithdrawalRecord
+): WithdrawalRecord[] {
+  const existing = loadWithdrawals().filter((item) => item.id !== record.id);
+  const updated = [record, ...existing].sort(
+    (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
+  );
+  writeStorage(STORAGE_KEYS.withdrawals, updated);
+  return updated;
+}
+
+function mergeWithdrawals(
+  serverWithdrawals: WithdrawalRecord[],
+  localWithdrawals: WithdrawalRecord[]
+): WithdrawalRecord[] {
+  const byId = new Map<string, WithdrawalRecord>();
+  for (const item of localWithdrawals) {
+    byId.set(item.id, item);
+  }
+  for (const item of serverWithdrawals) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
+  );
 }
 
 function isBackendStorageMode(value: unknown): value is BackendStorageMode {
@@ -678,6 +717,44 @@ export async function saveReceiptToBackend(
     return merged;
   } catch {
     return localUpdated;
+  }
+}
+
+export async function fetchWithdrawalsFromBackend(): Promise<{
+  withdrawals: WithdrawalRecord[];
+  storageMode: BackendStorageMode;
+}> {
+  try {
+    const response = await fetch("/api/relayer-withdraw", {
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new Error(
+        `GET /api/relayer-withdraw failed with status ${response.status}`
+      );
+    }
+    const payload = (await response.json()) as {
+      withdrawals?: unknown;
+      storageMode?: unknown;
+    };
+    if (!Array.isArray(payload.withdrawals)) {
+      throw new Error("Malformed withdrawals payload from backend.");
+    }
+
+    const storageMode: BackendStorageMode = isBackendStorageMode(
+      payload.storageMode
+    )
+      ? payload.storageMode
+      : "local_fallback";
+
+    const merged = mergeWithdrawals(
+      payload.withdrawals as WithdrawalRecord[],
+      loadWithdrawals()
+    );
+    writeStorage(STORAGE_KEYS.withdrawals, merged);
+    return { withdrawals: merged, storageMode };
+  } catch {
+    return { withdrawals: loadWithdrawals(), storageMode: "local_fallback" };
   }
 }
 

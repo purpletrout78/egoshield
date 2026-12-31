@@ -5,6 +5,7 @@ import type {
   SettlementReceipt,
   ShieldedKeyring,
   SubmissionRecord,
+  WithdrawalRecord,
 } from "@/types/egoshield";
 import { encodeBase58, randomHex, sha256Hex } from "@/lib/crypto";
 import {
@@ -1717,4 +1718,91 @@ export async function executeShieldedSettlement(
     totalAmountBnb,
     selectiveDisclosureProof,
   };
+}
+
+const EVM_WALLET_ADDRESS_REGEX = /^0x[0-9a-fA-F]{40}$/;
+
+export interface WithdrawShieldedBalanceParams {
+  recipientWalletAddress: string;
+  amountBnb: number;
+  amountUsd: number;
+  sourcePayAddress: string;
+  receiptIds: string[];
+}
+
+/**
+ * Step 2: Unshields / cashes out real tBNB on BNB Smart Chain Testnet (Chain 97)
+ * from the funded EgoShield relayer directly to any `0x...` BSC wallet address.
+ * Never fabricates transactions on failure.
+ */
+export async function withdrawShieldedBalanceToWallet(
+  params: WithdrawShieldedBalanceParams
+): Promise<WithdrawalRecord> {
+  const normalizedAddress =
+    typeof params.recipientWalletAddress === "string"
+      ? params.recipientWalletAddress.trim()
+      : "";
+
+  if (!EVM_WALLET_ADDRESS_REGEX.test(normalizedAddress)) {
+    throw new Error(
+      "Invalid BSC Testnet recipient wallet address. Enter a valid 0x-prefixed 40-hex-character address."
+    );
+  }
+
+  if (
+    typeof params.amountBnb !== "number" ||
+    !Number.isFinite(params.amountBnb) ||
+    params.amountBnb <= 0
+  ) {
+    throw new Error(
+      "Withdrawal amount must be a positive tBNB balance greater than 0."
+    );
+  }
+
+  let res: Response;
+  try {
+    res = await fetch("/api/relayer-withdraw", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recipientWalletAddress: normalizedAddress,
+        amountBnb: params.amountBnb,
+        amountUsd: params.amountUsd,
+        sourcePayAddress: params.sourcePayAddress.trim(),
+        receiptIds: params.receiptIds,
+      }),
+    });
+  } catch (err: unknown) {
+    throw new Error(
+      err instanceof Error
+        ? `Could not reach BSC Testnet withdrawal relayer: ${err.message}`
+        : "Could not reach BSC Testnet withdrawal relayer."
+    );
+  }
+
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    withdrawal?: WithdrawalRecord;
+    explorerUrl?: string;
+    error?: string;
+  };
+
+  if (!res.ok || !data.ok) {
+    throw new Error(
+      data.error ||
+        `BSC Testnet tBNB withdrawal failed (HTTP ${res.status}).`
+    );
+  }
+
+  if (
+    !data.withdrawal ||
+    typeof data.withdrawal.txHash !== "string" ||
+    !data.withdrawal.txHash.startsWith("0x")
+  ) {
+    throw new Error(
+      "BSC Testnet withdrawal relayer returned an invalid withdrawal record."
+    );
+  }
+
+  return data.withdrawal;
 }

@@ -8,4 +8,5 @@ out
 *.tsbuildinfo
 next-env.d.ts
 *.mp4
+!public/demos/*.mp4
 egoshield-showcase.*
