@@ -1,4 +1,8 @@
 import {
+  buildReadWithdrawalsAuthMessage,
+  signCanonicalPayload,
+} from "@/lib/auth-signature";
+import {
   EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES,
   EGOSHIELD_POOL_ADDRESS,
   EGOSHIELD_POOL_CHAIN_ID,
@@ -337,6 +341,17 @@ function mergeSubmissions(
   );
 }
 
+function isRedactedPayAddress(address: unknown): boolean {
+  if (typeof address !== "string") return true;
+  const trimmed = address.trim();
+  if (!trimmed) return true;
+  return (
+    trimmed.includes("...") ||
+    trimmed.includes("…") ||
+    trimmed.toLowerCase().includes("redacted")
+  );
+}
+
 function mergeReceipts(
   serverReceipts: SettlementReceipt[],
   localReceipts: SettlementReceipt[]
@@ -349,14 +364,51 @@ function mergeReceipts(
     });
   }
   for (const receipt of serverReceipts) {
+    const existing = byId.get(receipt.id);
     byId.set(receipt.id, {
+      ...existing,
       ...receipt,
       protocol: normalizePrivacyProtocol(receipt.protocol),
+      recipientPayAddress: !isRedactedPayAddress(receipt.recipientPayAddress)
+        ? receipt.recipientPayAddress
+        : existing && !isRedactedPayAddress(existing.recipientPayAddress)
+          ? existing.recipientPayAddress
+          : receipt.recipientPayAddress,
     });
   }
   return Array.from(byId.values()).sort(
     (a, b) => Date.parse(b.settledAt) - Date.parse(a.settledAt)
   );
+}
+
+async function buildSignedContributorReadHeaders(
+  keyring?: ShieldedKeyring | null
+): Promise<Record<string, string>> {
+  if (
+    !keyring ||
+    typeof keyring.payAddress !== "string" ||
+    !keyring.payAddress.trim() ||
+    !keyring.authPrivateKeyJwk
+  ) {
+    return {};
+  }
+
+  try {
+    const payAddress = keyring.payAddress.trim();
+    const authTimestamp = Date.now();
+    const message = buildReadWithdrawalsAuthMessage({
+      payAddress,
+      authTimestamp,
+    });
+    const sig = await signCanonicalPayload(message, keyring.authPrivateKeyJwk);
+    return {
+      "x-egoshield-pay-address": payAddress,
+      "x-egoshield-auth-ts": String(authTimestamp),
+      "x-egoshield-auth-sig": sig,
+    };
+  } catch {
+    return {};
+  }
 }
 
 export async function fetchTasksFromBackend(): Promise<{
@@ -539,19 +591,29 @@ export async function uploadEncryptedClip(
 }
 
 export async function submitRecordToBackend(
-  sub: SubmissionRecord
+  sub: SubmissionRecord,
+  auth?: { authTimestamp: number; authSignatureBase64: string }
 ): Promise<{
   submissions: SubmissionRecord[];
   storageMode: BackendStorageMode;
 }> {
   const localBefore = loadSubmissions();
   const existedLocally = localBefore.some((item) => item.id === sub.id);
+  const requestBody = {
+    ...sub,
+    ...(auth
+      ? {
+          authTimestamp: auth.authTimestamp,
+          authSignatureBase64: auth.authSignatureBase64,
+        }
+      : {}),
+  };
 
   try {
     const response = await fetch("/api/submissions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(sub),
+      body: JSON.stringify(requestBody),
     });
     if (!response.ok) {
       throw new Error(
@@ -605,58 +667,24 @@ export async function syncSettledSubmissionsToBackend(
   submissionIds: string[],
   receipt: SettlementReceipt
 ): Promise<SubmissionRecord[]> {
-  const localUpdated = markSubmissionsSettled(submissionIds, receipt);
-  if (submissionIds.length === 0) {
-    return localUpdated;
-  }
-
-  try {
-    const response = await fetch("/api/submissions", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        submissionIds,
-        receiptId: receipt.id,
-      }),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `PATCH /api/submissions failed with status ${response.status}`
-      );
-    }
-
-    const payload = (await response.json()) as { submissions?: unknown };
-    if (!Array.isArray(payload.submissions)) {
-      throw new Error("Malformed submissions response from backend.");
-    }
-
-    const settledIdSet = new Set(submissionIds);
-    const merged = mergeSubmissions(
-      payload.submissions as SubmissionRecord[],
-      localUpdated
-    ).map((sub) =>
-      settledIdSet.has(sub.id)
-        ? {
-            ...sub,
-            status: "settled_privately" as const,
-            settlementReceiptId: receipt.id,
-          }
-        : sub
-    );
-
-    writeStorage(STORAGE_KEYS.submissions, merged);
-    return merged;
-  } catch {
-    return localUpdated;
-  }
+  // Server-side settlement state is updated atomically by POST /api/relayer-settle
+  // and POST /api/labs/approve-clip; keep local cache synchronized without calling
+  // disabled PATCH /api/submissions.
+  return markSubmissionsSettled(submissionIds, receipt);
 }
 
-export async function fetchReceiptsFromBackend(): Promise<{
+export async function fetchReceiptsFromBackend(
+  keyring?: ShieldedKeyring | null
+): Promise<{
   receipts: SettlementReceipt[];
   storageMode: BackendStorageMode;
 }> {
   try {
-    const response = await fetch("/api/receipts", { cache: "no-store" });
+    const headers = await buildSignedContributorReadHeaders(keyring);
+    const response = await fetch("/api/receipts", {
+      cache: "no-store",
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    });
     if (!response.ok) {
       throw new Error(
         `GET /api/receipts failed with status ${response.status}`
@@ -690,43 +718,22 @@ export async function fetchReceiptsFromBackend(): Promise<{
 export async function saveReceiptToBackend(
   receipt: SettlementReceipt
 ): Promise<SettlementReceipt[]> {
-  const localUpdated = addReceipt(receipt);
-
-  try {
-    const response = await fetch("/api/receipts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(receipt),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `POST /api/receipts failed with status ${response.status}`
-      );
-    }
-
-    const payload = (await response.json()) as { receipts?: unknown };
-    if (!Array.isArray(payload.receipts)) {
-      throw new Error("Malformed receipts response from backend.");
-    }
-
-    const merged = mergeReceipts(
-      payload.receipts as SettlementReceipt[],
-      localUpdated
-    );
-    writeStorage(STORAGE_KEYS.receipts, merged);
-    return merged;
-  } catch {
-    return localUpdated;
-  }
+  // Server-side receipts are minted exclusively by authenticated settlement endpoints;
+  // keep local cache synchronized without calling disabled POST /api/receipts.
+  return addReceipt(receipt);
 }
 
-export async function fetchWithdrawalsFromBackend(): Promise<{
+export async function fetchWithdrawalsFromBackend(
+  keyring?: ShieldedKeyring | null
+): Promise<{
   withdrawals: WithdrawalRecord[];
   storageMode: BackendStorageMode;
 }> {
   try {
+    const headers = await buildSignedContributorReadHeaders(keyring);
     const response = await fetch("/api/relayer-withdraw", {
       cache: "no-store",
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
     });
     if (!response.ok) {
       throw new Error(
@@ -747,11 +754,19 @@ export async function fetchWithdrawalsFromBackend(): Promise<{
       ? payload.storageMode
       : "local_fallback";
 
+    const localWithdrawals = loadWithdrawals().filter(
+      (w) =>
+        !keyring ||
+        !w.sourcePayAddress ||
+        w.sourcePayAddress === keyring.payAddress
+    );
     const merged = mergeWithdrawals(
       payload.withdrawals as WithdrawalRecord[],
-      loadWithdrawals()
+      localWithdrawals
     );
-    writeStorage(STORAGE_KEYS.withdrawals, merged);
+    if (merged.length > 0 || !keyring) {
+      writeStorage(STORAGE_KEYS.withdrawals, merged);
+    }
     return { withdrawals: merged, storageMode };
   } catch {
     return { withdrawals: loadWithdrawals(), storageMode: "local_fallback" };

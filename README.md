@@ -6,15 +6,16 @@
 EgoShield is a standalone privacy protocol enabling household contributors to record first-person (POV) manipulation datasets for robotics and Vision-Language-Action (VLA) AI models while simultaneously protecting **household biometric/audio/EXIF privacy**, **network/IP metadata**, **contributor payout privacy**, and **robotics lab R&D confidentiality**.
 
 - **On-Device Privacy Shield:** Real-time HTML5 `<canvas>` face mosaic (`FaceDetector` + cross-browser YCbCr fallback), hard `audio: false` capture, and EXIF/GPS stripping before encoding.
-- **Fair-Exchange Asymmetric Key Custody:** Client-side WebCrypto **AES-256-GCM** clip encryption + **RSA-OAEP-256 (2048-bit)** Lab key wrapping, gated server-side by HTTP `402`/`403` and live on-chain `EgoShieldPool.isNullifierUsed(...)` verification.
+- **Fair-Exchange Asymmetric Key Custody & Fail-Closed RPC Gate:** Client-side WebCrypto **AES-256-GCM** clip encryption + **RSA-OAEP-256 (2048-bit)** Lab key wrapping, gated server-side by HTTP `402`/`403` and live on-chain `EgoShieldPool.isNullifierUsed(...)` verification that **strictly fails closed (`503`)** on RPC outages.
+- **Cryptographic API Hardening & Strict Private-Only Storage:** Device-bound **ECDSA P-256** signed requests across submissions, settlements, receipts, and withdrawals; disabled client-side mutation routes (`PATCH /api/submissions` & `POST /api/receipts` -> `403`); server-authoritative payout calculation; dual-factor Lab approval (`ECDSA P-256` + optional `EGOSHIELD_LAB_API_KEY`); 24h withdrawal caps (`429`); and strict private-only Vercel Blob storage with zero public downgrade.
 - **3-Hop Nym Sphinx Mixnet:** Real browser WASM mixnet commitment routing with verified decrypted round-trip echo proofs, zero-IP server invariants, and live leak detection.
-- **100% Walletless Shielded Payouts:** Local 4-key **AnomaPay SDK v2** keyring (`135`-byte CRC32 Base58 `PayAddress`), PBKDF2-SHA256 + AES-256-GCM encrypted backup/restore, gasless BNB Smart Chain settlement, and native `tBNB` escrow cash-out via `EgoShieldPool.unshieldPayout`.
+- **100% Walletless Shielded Payouts & Pooled Native Escrow:** Local 4-key **AnomaPay SDK v2** keyring (`135`-byte CRC32 Base58 `PayAddress`), PBKDF2-SHA256 + AES-256-GCM encrypted backup/restore, gasless BNB Smart Chain pooled settlement, and native `tBNB` escrow cash-out via `EgoShieldPool.unshieldPayout`.
 
 ---
 
 ## Live Verified Smart Contract (`EgoShieldPool.sol` V2)
 
-`EgoShieldPool.sol` V2 is deployed and Exact-Match verified on **BNB Smart Chain Testnet (Chain ID `97` / `0x61`)**, holding real native `tBNB` escrow custody, confidential bounty commitments, replay-resistant settlement nullifiers, and reentrancy-guarded native payout unshielding.
+`EgoShieldPool.sol` V2 is deployed and Exact-Match verified on **BNB Smart Chain Testnet (Chain ID `97` / `0x61`)**, holding real native `tBNB` pooled escrow custody, confidential bounty commitments, replay-resistant settlement nullifiers, and reentrancy-guarded native payout unshielding.
 
 | Parameter | Value |
 | --- | --- |
@@ -42,51 +43,70 @@ EgoShield is a standalone privacy protocol enabling household contributors to re
 
 ### 1. On-Device Visual, Audio & Metadata Redaction
 - Implemented in [`src/components/PovRecorderStudio.tsx`](src/components/PovRecorderStudio.tsx) and [`src/lib/face-shield.ts`](src/lib/face-shield.ts).
-- Combines native browser `FaceDetector` with a zero-dependency **ITU-R BT.601 YCbCr skin-chrominance cluster detector** (Safari/Firefox ready, zero external ML CDN downloads), EMA temporal smoothing, a `400ms` hold window, and an upper-frame privacy guard.
+- Combines native browser `FaceDetector` with a zero-dependency **ITU-R BT.601 YCbCr skin-chrominance cluster detector** (Safari/Firefox ready, zero external ML CDN downloads), EMA temporal smoothing, a `400ms` hold window, and an upper-frame privacy guard (`upper_guard`, top `14%`).
 - Burns `14px` mosaic pixelation directly onto the `960×540` `<canvas>` *before* encoding, enforces `audio: false` at `getUserMedia` capture, strips camera EXIF/GPS metadata through canvas re-encoding, and provides both a **Demo POV Simulator** and **Desktop → Mobile QR Handoff** (`?mode=camera`).
+- **Honest Face-Shield Limits:** On browsers without native `FaceDetector` (Safari, iOS Safari, Firefox), redaction relies on heuristic BT.601 YCbCr skin-chrominance clustering in the upper `72%` of the frame. Harsh backlighting, dim shadows (`Y <= 60`), strong warm/colored lighting shifts, steep profile angles, small reflective mirrors, or faces entering the lower `28%` hand-manipulation zone can cause **false negatives** (while warm tan background surfaces may trigger occasional false positives). Vision QA (`piiSafe`) provides a second check before upload, and a same-origin neural detector (ONNX/WebGPU BlazeFace/SCRFD) is planned for V3.
 
 ### 2. Server-Proxied Gemini Vision AI Chore & PII QA
 - Implemented in [`src/app/api/verify-clip/route.ts`](src/app/api/verify-clip/route.ts).
 - Samples up to `4` small JPEG frames (`384×216`) strictly from the **already-redacted `<canvas>`** and proxies them server-side to **Gemini Vision** (`gemini-2.5-flash` / `gemini-2.0-flash`, optional **OpenAI** `gpt-4o-mini` fallback, or local heuristic QA).
 - Verifies both task authenticity (`matchesTask`) and absence of unblurred faces (`piiSafe`) with a `55` confidence gate, blocking off-task or PII-unsafe clips before upload while keeping contributor IPs completely isolated from AI providers.
 
-### 3. AES-256-GCM Encryption, RSA-OAEP-256 Lab Key Custody & Server-Gated Fair Exchange
-- Implemented in [`src/lib/crypto.ts`](src/lib/crypto.ts), [`src/lib/lab-keys.ts`](src/lib/lab-keys.ts), [`src/app/api/submissions/route.ts`](src/app/api/submissions/route.ts), and [`src/app/api/clips/[id]/key/route.ts`](src/app/api/clips/[id]/key/route.ts).
-- Encrypts each verified clip in-browser with a fresh **AES-256-GCM** key and `12`-byte CSPRNG IV, commits `SHA-256(ciphertext)`, and uploads the opaque `.enc` file to Private Vercel Blob via `POST /api/clips`.
+### 3. AES-256-GCM Encryption, RSA-OAEP-256 Lab Key Custody & Fail-Closed Fair Exchange
+- Implemented in [`src/lib/crypto.ts`](src/lib/crypto.ts), [`src/lib/lab-keys.ts`](src/lib/lab-keys.ts), [`src/app/api/submissions/route.ts`](src/app/api/submissions/route.ts), [`src/app/api/clips/[id]/key/route.ts`](src/app/api/clips/[id]/key/route.ts), and [`src/lib/server-store.ts`](src/lib/server-store.ts).
+- Encrypts each verified clip in-browser with a fresh **AES-256-GCM** key and `12`-byte CSPRNG IV, commits `SHA-256(ciphertext)`, and uploads the opaque `.enc` file via `POST /api/clips` to **strictly private-only Vercel Blob** (`access: "private"`, refusing public-store downgrade with HTTP `503`).
 - Wraps the raw `32`-byte AES key using **RSA-OAEP-256 (`2048`-bit)** under the Robotics Lab's public JWK.
-- **Fair-Exchange Enforcement:** `sanitizeSubmissionForClient` unconditionally strips `wrappedKeyBase64` from all `/api/submissions` responses. `GET /api/clips/[id]/key` enforces **HTTP `402 Payment Required`** prior to settlement and queries live **`EgoShieldPool.isNullifierUsed(...)`** on BSC Testnet—failing closed with **HTTP `403 Forbidden`** if the settlement nullifier is not burned on-chain. Only settled clips unlock in [`/labs`](src/app/labs/page.tsx) for client-side RSA unwrapping and AES-256-GCM playback.
+- **Fair-Exchange Enforcement:** `sanitizeSubmissionForClient` unconditionally strips `wrappedKeyBase64` from all `/api/submissions` responses (`keyEscrowed: true`). `GET /api/clips/[id]/key` enforces **HTTP `402 Payment Required`** prior to settlement, **HTTP `403 Forbidden`** if no matching settlement receipt or burned on-chain nullifier exists, and **strictly fails closed with HTTP `503 Service Unavailable`** (`locked: true`) if BSC Testnet RPC is unreachable—never releasing a key without live `EgoShieldPool.isNullifierUsed(...)` confirmation.
 
 ### 4. Nym 3-Hop Sphinx Mixnet Routing & Leak Detection
 - Implemented in [`src/lib/nym-client.ts`](src/lib/nym-client.ts), `src/lib/nym-audit.ts`, and `NymAuditPanel` inside [`/payouts`](src/app/payouts/page.tsx).
 - Connects a browser WASM singleton (`@nymproject/sdk-full-fat`) to the live Nym Mixnet, extracts the real Gateway ID, dispatches a 3-hop Sphinx-encrypted commitment packet (`egoshield_pov_commit`), and verifies a real decrypted round-trip echo (`sphinxEchoVerified`, exact `latencyMs`, `zeroIpStored: true`).
 - Reports unreachable gateways honestly (`gateway-unreachable`, never synthetic addresses), enforces a zero-IP-header invariant across all 11 API routes, and exposes an interactive runtime leak detector + simulated bypass probe in `/payouts`.
 
-### 5. Walletless AnomaPay 4-Key Keyring, `EgoShieldPool` V2 Escrow Unshield & Dual Cryptographic Verifiers
-- Implemented in [`src/lib/privacy-wallet.ts`](src/lib/privacy-wallet.ts), [`src/components/AnomaVerifier.tsx`](src/components/AnomaVerifier.tsx), [`src/app/api/relayer-settle/route.ts`](src/app/api/relayer-settle/route.ts), and [`src/app/api/relayer-withdraw/route.ts`](src/app/api/relayer-withdraw/route.ts).
-- Generates an `@anomaorg/anoma-app-sdk` 4-key shielded keyring (Authority, Discovery, Encryption, Nullifier Commitment) and **135-byte CRC32 Base58 `PayAddress`** with zero MetaMask or browser extension required.
-- Supports client-side **PBKDF2-SHA256 (`120,000` iterations) + AES-256-GCM** encrypted keyring backup & verified restore (`egoshield.anomapay-keyring-backup.v1`).
-- **Two-Step Shielded Payout & Unshield:**
-  1. **Step 1 (Shielded Settlement):** `POST /api/relayer-settle` (or Lab approval via `POST /api/labs/approve-clip`) calls `EgoShieldPool.settleShieldedBatch(...)`, burning a replay-resistant `nullifierHash` under the gasless `relayer` without recording any contributor wallet on-chain.
-  2. **Step 2 (Native Escrow Cash-Out):** `POST /api/relayer-withdraw` burns a deterministic `withdrawalNullifier` and calls `EgoShieldPool.unshieldPayout(...)`, releasing real native `tBNB` directly from contract escrow to any pasted `0x...` exchange or personal BNB wallet address.
-- **Dual Cryptographic Verifiers (`AnomaVerifier`):** Independently validates 135-byte CRC32 `PayAddress` decoding (detecting 1-character edits) and Selective Disclosure Audit Proofs (`egoshield.selective-disclosure.v1`, detecting `$0.01` tampering) cross-checked live against `EgoShieldPool.isNullifierUsed`.
+### 5. Walletless AnomaPay SDK v2 Keyring, Pooled `EgoShieldPool` V2 Escrow & Exact Architecture Boundary
+- Implemented in [`src/lib/privacy-wallet.ts`](src/lib/privacy-wallet.ts), [`src/lib/auth-signature.ts`](src/lib/auth-signature.ts), [`src/components/AnomaVerifier.tsx`](src/components/AnomaVerifier.tsx), [`src/app/api/relayer-settle/route.ts`](src/app/api/relayer-settle/route.ts), and [`src/app/api/relayer-withdraw/route.ts`](src/app/api/relayer-withdraw/route.ts).
+- **Exact AnomaPay SDK v2 vs. BNB Smart Chain Boundary:**
+  - **`@anomaorg/anoma-app-sdk` (Client-Side Shielded Identity & Key Custody):** Generates the real 4-key shielded keyring (33B Authority, 33B Discovery, 33B Encryption, 32B Nullifier Commitment) and **135-byte CRC32 Base58 `PayAddress`** with zero MetaMask or browser extension required (strictly SDK-backed, never falling back to synthetic keys), powers PBKDF2-SHA256 (`120,000` iterations) + AES-256-GCM encrypted backup/restore verification (`egoshield.anomapay-keyring-backup.v1`), and verifies `PayAddress` integrity inside `AnomaVerifier`.
+  - **`EgoShieldPool.sol` on BNB Smart Chain Testnet (On-Chain Pooled Escrow & Settlement Execution):** EgoShield V2 does **not** run an Anoma Shielded Resource Machine (ARM) or on-chain ZK verifier on BNB Chain. Instead, `EgoShieldPool.sol` holds pooled native `tBNB` escrow custody and executes replay-resistant `settleShieldedBatch` and `unshieldPayout` transactions authorized by the gasless protocol operator after verifying ECDSA P-256 API signatures.
+- **Pooled Escrow Anonymity Rationale (Two-Step Unlinkable Flow):**
+  1. **Step 1 (Shielded Settlement):** `POST /api/relayer-settle` (contributor ECDSA P-256 signed) or `POST /api/labs/approve-clip` (Lab ECDSA P-256 + optional `EGOSHIELD_LAB_API_KEY` signed) calls `EgoShieldPool.settleShieldedBatch(...)`, burning a single-use `nullifierHash` under the gasless `relayer` with zero contributor wallet on-chain.
+  2. **Step 2 (Pooled Native Escrow Cash-Out):** `POST /api/relayer-withdraw` verifies the contributor's ECDSA P-256 signature, live on-chain settlement nullifier (`503` fail-closed on RPC outage), atomic anti-replay ledger (`409 Conflict`), and 24-hour caps (`429`), then burns an independent deterministic `withdrawalNullifier` (`keccak256`) and calls `EgoShieldPool.unshieldPayout(...)` to release real `tBNB` from the **shared multi-bounty contract escrow** to any fresh `0x...` wallet or exchange deposit address (with zero relayer personal-wallet auto-drain).
+  - Because `bountyId` deposits, Step 1 `nullifierHash` settlements, and Step 2 `withdrawalNullifier` payouts share a common native `tBNB` pool with no on-chain foreign key linking them, passive chain observers cannot link a cash-out destination back to a clip or robotics lab (anonymity grows with pool volume, batched receipts, and delayed fresh-address withdrawals).
+
+---
+
+## API Security Hardening Guarantees
+
+Every state-mutating and privacy-sensitive API route enforces cryptographic authorization and fail-closed server authority:
+
+- **Disabled Client Forgery Routes:** `PATCH /api/submissions` and `POST /api/receipts` unconditionally return **HTTP `403 Forbidden`**; submissions and receipts settle exclusively server-side after live `EgoShieldPool.sol` confirmation.
+- **Device-Bound ECDSA P-256 Authentication & Anti-Hijacking:** `POST /api/submissions`, `POST /api/relayer-settle`, `POST /api/relayer-withdraw`, `GET /api/receipts`, and `GET /api/relayer-withdraw` verify fresh (`<= 5 min`) WebCrypto ECDSA P-256 signatures bound to each contributor's `PayAddress`. Second-device key hijacking against an already-bound `PayAddress` is rejected with **HTTP `403`**.
+- **Server-Authoritative Pricing & Status:** `POST /api/submissions` forces `status: "pending_payout"` and recomputes `payoutUsd` / `payoutBnbEstimate` strictly from the authoritative task rate and clamped duration, ignoring client-forged values.
+- **Dual-Factor Lab Approval:** `POST /api/labs/approve-clip` always requires a fresh Lab ECDSA P-256 signature (`401`) and, when `EGOSHIELD_LAB_API_KEY` is configured, additionally enforces constant-time (`timingSafeEqual`) `x-egoshield-lab-key` verification (`401`).
+- **Privacy-Scoped Reads & Hashed Withdrawal Ledger:** `GET /api/receipts` redacts `recipientPayAddress` to `"REDACTED_SHIELDED_PAYADDRESS"` unless authenticated as the owner. `GET /api/relayer-withdraw` returns `withdrawals: []` when unauthenticated (zero wallet/`txHash`/`PayAddress` linkage leaked) and never stores raw `sourcePayAddress` on disk (`sourcePayAddressHash` only).
+- **Atomic Double-Withdraw Prevention & 24h Caps:** `recordServerWithdrawalAtomic` blocks receipt replay (`DuplicateWithdrawalReceiptError` -> **HTTP `409`**), while `POST /api/relayer-withdraw` enforces rolling 24h caps (`10` withdrawals/account, `0.01 tBNB`/account, `0.025 tBNB` global -> **HTTP `429`**) and fails closed (`503`) if pool escrow is insufficient or RPC is unreachable.
+- **Strict Private-Only Blob Storage:** `src/lib/server-store.ts` exclusively uses `access: "private"` and fails closed with `PrivateBlobConfigurationError` (**HTTP `503`**) rather than downgrading to a public Blob store.
 
 ---
 
 ## 60-Second Independent Verification Guide
 
-Clone the repository and run these five commands to independently verify the smart contract, cryptography, fair-exchange locks, privacy invariants, build integrity, and live Nym Mixnet routing:
+Clone the repository and run these five commands to independently verify the smart contract, cryptography, fair-exchange locks, API security controls, privacy invariants, build integrity, and live Nym Mixnet routing:
 
 ```bash
 # 1. Install dependencies
 npm install
 
-# 2. Run the full automated test suite
+# 2. Run the full automated test suite (53 tests across 4 suites)
 #    - tests/egoshield-pool-evm.test.mjs  (16 EthereumJS EVM tests: escrow custody, onlyOperator,
 #                                          nonReentrant, nullifier replay defense, unshieldPayout)
 #    - tests/crypto-fair-exchange.test.ts (12 WebCrypto + RSA-OAEP-256 + AnomaPay SDK v2 tests:
 #                                          AES-256-GCM tamper checks, key redaction, CRC32 & receipt checks)
-#    - tests/nym-privacy-audit.test.ts    (Static & runtime checks: zero IP headers in API routes,
+#    - tests/nym-privacy-audit.test.ts    (10 static & runtime checks: zero IP headers in API routes,
 #                                          zero direct browser BSC-RPC/VLM leaks, zero font/analytics leaks)
+#    - tests/api-security.test.ts         (15 API authorization & fail-closed tests: ECDSA P-256 auth,
+#                                          403 mutation locks, anti-hijacking, 402/403/503 key gates,
+#                                          Lab auth, receipt/withdrawal redaction, 409/429 & private Blob guards)
 npm test
 
 # 3. Verify strict TypeScript types, Next.js 15 App Router build & WASM bundling
@@ -103,7 +123,7 @@ node scripts/nym-audit-benchmark.mjs
 
 ## Security & Privacy Documentation
 
-- **[`docs/PRIVACY_THREAT_MODEL.md`](docs/PRIVACY_THREAT_MODEL.md)** — Formal threat model covering all 3 privacy surfaces, the complete 6-actor × 10-artifact visibility matrix, implemented cryptographic & `EgoShieldPool.sol` V2 controls, transparent engineering disclosure of current trust assumptions, and the V3 trustless ZK + Nym SOCKS5 + HSM roadmap.
+- **[`docs/PRIVACY_THREAT_MODEL.md`](docs/PRIVACY_THREAT_MODEL.md)** — Formal threat model covering all 3 privacy surfaces, the complete 6-actor × 10-artifact visibility matrix, implemented cryptographic, API hardening & `EgoShieldPool.sol` V2 controls, pooled-escrow unlinkability rationale, exact AnomaPay vs. BNB contract boundary, transparent engineering disclosure of current trust assumptions & face-shield limits, and the V3 trustless ZK + Nym SOCKS5 + HSM roadmap.
 - **[`docs/NYM_PRIVACY_AUDIT.md`](docs/NYM_PRIVACY_AUDIT.md)** — Full Nym Mixnet architecture audit, complete 14-flow browser & server outbound network inventory, zero-IP server invariant proof, accidental bypass / leak detection (`src/lib/nym-audit.ts`, `NymAuditPanel`), and live 3-flow Sphinx latency benchmarks.
 
 ---
@@ -135,7 +155,8 @@ npx vercel
 | `NEXT_PUBLIC_EGOSHIELD_POOL_ADDRESS` | Optional | `0xD2ccE02ad04a9f47bd588935A2B976E90a8592E6` | Overrides the deployed `EgoShieldPool.sol` V2 contract address on BNB Smart Chain Testnet (Chain ID `97`). |
 | `BSC_TESTNET_RELAYER_PRIVATE_KEY` | For live on-chain tx | Unset (read-only chain mode) | Operator private key enabling gasless `registerBountyCommitment`, `settleShieldedBatch`, and `unshieldPayout` transactions on BSC Testnet. Fund with testnet faucet `tBNB` only. |
 | `BSC_TESTNET_RPC_URL` | Optional | `https://data-seed-prebsc-1-s1.bnbchain.org:8545` (fallback: `bsc-testnet-rpc.publicnode.com`) | Custom BNB Smart Chain Testnet JSON-RPC endpoint used strictly server-side. |
+| `EGOSHIELD_LAB_API_KEY` | Recommended in production | Unset (ECDSA P-256 demo Lab gate only) | Optional server-side secret enforcing constant-time `x-egoshield-lab-key` verification in addition to ECDSA P-256 signatures on `POST /api/labs/approve-clip`. |
 | `GEMINI_API_KEY` | Recommended | Heuristic QA fallback | Primary **Gemini Vision** API key (`gemini-2.5-flash` / `gemini-2.0-flash`) for server-proxied redacted clip verification at `/api/verify-clip`. |
 | `OPENAI_API_KEY` | Optional | Unused if `GEMINI_API_KEY` is set | Secondary **OpenAI Vision** (`gpt-4o-mini`) fallback provider for `/api/verify-clip`. |
-| `BLOB_READ_WRITE_TOKEN` | For Vercel deployment | Local `/tmp/egoshield-store` fallback | Authenticates Private **Vercel Blob** persistence for bounties, submissions, settlement receipts, withdrawals, and AES-256-GCM `.enc` ciphertexts. |
+| `BLOB_READ_WRITE_TOKEN` | For Vercel deployment | Local `/tmp/egoshield-store` fallback | Authenticates **strictly Private Vercel Blob** (`access: "private"`) persistence for bounties, submissions, settlement receipts, hashed withdrawals, and AES-256-GCM `.enc` ciphertexts. |
 | `BLOB_STORE_ID` | Optional | Auto-injected by Vercel Blob | Vercel Blob store identifier enabling shared cross-device storage detection alongside `BLOB_READ_WRITE_TOKEN`. |

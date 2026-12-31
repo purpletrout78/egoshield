@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test tests/egoshield-pool-evm.test.mjs && npx tsx --test tests/crypto-fair-exchange.test.ts && npx tsx --test tests/nym-privacy-audit.test.ts"
+    "test": "node --test tests/egoshield-pool-evm.test.mjs && npx tsx --test tests/crypto-fair-exchange.test.ts && npx tsx --test tests/nym-privacy-audit.test.ts && npx tsx --test tests/api-security.test.ts"
   },
   "dependencies": {
     "@anomaorg/anoma-app-sdk": "^2.0.1",

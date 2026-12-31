@@ -37,6 +37,11 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import {
+  buildSubmissionAuthMessage,
+  signCanonicalPayload,
+  stripPrivateJwkFields,
+} from "@/lib/auth-signature";
 import { encryptVideoBlob } from "@/lib/crypto";
 import { getDemoMediaForTask } from "@/lib/demo-media";
 import {
@@ -55,7 +60,10 @@ import {
   sendMetadataViaNym,
   type NymConnectionState,
 } from "@/lib/nym-client";
-import { generateShieldedKeyring } from "@/lib/privacy-wallet";
+import {
+  ensureKeyringAuthKeys,
+  generateShieldedKeyring,
+} from "@/lib/privacy-wallet";
 import {
   BNB_USD_RATE,
   loadKeyring,
@@ -1316,10 +1324,10 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
     try {
       let activeKeyring = loadKeyring();
       if (!activeKeyring || !activeKeyring.payAddress) {
-        const fresh = await generateShieldedKeyring();
-        saveKeyring(fresh);
-        activeKeyring = fresh;
+        activeKeyring = await generateShieldedKeyring();
       }
+      const upgradedKeyring = await ensureKeyringAuthKeys(activeKeyring);
+      saveKeyring(upgradedKeyring);
 
       const submissionId = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -1418,12 +1426,31 @@ export default function PovRecorderStudio({ task }: PovRecorderStudioProps) {
         qa,
         aiVerification: aiVerification ?? undefined,
         status: "pending_payout",
-        contributorPayAddress: activeKeyring.payAddress,
+        contributorPayAddress: upgradedKeyring.payAddress,
+        contributorAuthPublicKeyJwk: stripPrivateJwkFields(
+          upgradedKeyring.authPublicKeyJwk!
+        ),
         nymRouting,
       };
 
+      const authTimestamp = Date.now();
+      const authMessage = buildSubmissionAuthMessage({
+        submissionId,
+        taskId: task.id,
+        contentCommitmentSha256: encryptionResult.contentCommitmentSha256,
+        contributorPayAddress: upgradedKeyring.payAddress,
+        authTimestamp,
+      });
+      const authSignatureBase64 = await signCanonicalPayload(
+        authMessage,
+        upgradedKeyring.authPrivateKeyJwk!
+      );
+
       setSubmitStepLabel("Syncing commitment to shared payroll...");
-      await submitRecordToBackend(record);
+      await submitRecordToBackend(record, {
+        authTimestamp,
+        authSignatureBase64,
+      });
       const sanitizedLocalRecord: SubmissionRecord = {
         ...record,
         wrappedKeyBase64: undefined,

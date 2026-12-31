@@ -4,7 +4,6 @@ import {
   createPublicClient,
   createWalletClient,
   fallback,
-  formatEther,
   http,
   keccak256,
   parseEther,
@@ -14,15 +13,28 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
 import {
+  buildReadWithdrawalsAuthMessage,
+  buildWithdrawAuthMessage,
+  hashPayAddress,
+  isFreshTimestamp,
+  verifyCanonicalSignature,
+} from "@/lib/auth-signature";
+import {
   EGOSHIELD_POOL_ABI,
   EGOSHIELD_POOL_ADDRESS,
 } from "@/lib/egoshield-contract";
 import {
-  addServerWithdrawal,
+  DuplicateWithdrawalReceiptError,
+  findAuthPublicKeyForPayAddress,
+  getRecentWithdrawalsStats,
   getStorageMode,
+  getWithdrawnReceiptIdSet,
+  PrivateBlobConfigurationError,
+  readServerReceipts,
   readServerWithdrawals,
+  recordServerWithdrawalAtomic,
 } from "@/lib/server-store";
-import type { WithdrawalRecord } from "@/types/egoshield";
+import type { SettlementReceipt, WithdrawalRecord } from "@/types/egoshield";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,7 +48,18 @@ const FALLBACK_BSC_TESTNET_RPC = "https://bsc-testnet-rpc.publicnode.com";
 const EVM_ADDRESS_REGEX = /^0x[0-9a-fA-F]{40}$/;
 const MAX_TESTNET_WITHDRAW_BNB = 0.005;
 const MIN_TESTNET_WITHDRAW_BNB = 0.00005;
-const MIN_TOPUP_GAS_BUFFER_WEI = parseEther("0.0005");
+
+const RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_ACCOUNT_WITHDRAWALS_24H = 10;
+const MAX_ACCOUNT_BNB_24H = 0.01;
+const MAX_GLOBAL_BNB_24H = 0.025;
+const ENTITLEMENT_RPC_TIMEOUT_MS = 10_000;
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store",
+} as const;
+
+const inFlightReceiptIds = new Set<string>();
 
 function createBscTransport(timeoutMs: number) {
   const transports = [http(PRIMARY_BSC_TESTNET_RPC, { timeout: timeoutMs })];
@@ -56,30 +79,147 @@ function getRelayerPrivateKey(): Hex | null {
   return normalized as Hex;
 }
 
-interface RelayerWithdrawRequestBody {
-  recipientWalletAddress?: unknown;
-  amountBnb?: unknown;
-  amountUsd?: unknown;
-  sourcePayAddress?: unknown;
-  receiptIds?: unknown;
-  withdrawalNonce?: unknown;
+function normalizeBytes32(value: string): `0x${string}` | null {
+  const stripped = value.trim().replace(/^0x/i, "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(stripped)) {
+    return null;
+  }
+  return `0x${stripped}`;
 }
 
-export async function GET() {
+async function checkSettlementNullifierUsedOnChain(
+  publicClient: ReturnType<typeof createPublicClient>,
+  nullifierBytes32: `0x${string}`
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const withdrawals = await readServerWithdrawals();
-    return NextResponse.json({
-      withdrawals,
-      storageMode: getStorageMode(),
+    const rpcCall = publicClient.readContract({
+      address: EGOSHIELD_POOL_ADDRESS,
+      abi: EGOSHIELD_POOL_ABI,
+      functionName: "isNullifierUsed",
+      args: [nullifierBytes32],
     });
-  } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : "Failed to load withdrawals.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("BSC Testnet RPC nullifier verification timed out.")),
+        ENTITLEMENT_RPC_TIMEOUT_MS
+      );
+    });
+    const used = await Promise.race([rpcCall, timeoutPromise]);
+    return Boolean(used);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
-// Privacy invariant: never read or log x-forwarded-for or contributor IP addresses.
+interface RelayerWithdrawRequestBody {
+  recipientWalletAddress?: unknown;
+  sourcePayAddress?: unknown;
+  receiptIds?: unknown;
+  authTimestamp?: unknown;
+  authSignatureBase64?: unknown;
+}
+
+// Privacy invariant: never read or log contributor IP addresses.
+export async function GET(request: Request) {
+  try {
+    const allWithdrawals = await readServerWithdrawals();
+
+    const payAddress =
+      request.headers.get("x-egoshield-pay-address")?.trim() ?? "";
+    const rawAuthTs = request.headers.get("x-egoshield-auth-ts")?.trim() ?? "";
+    const authSig = request.headers.get("x-egoshield-auth-sig")?.trim() ?? "";
+
+    if (!payAddress || !rawAuthTs || !authSig) {
+      return NextResponse.json(
+        {
+          withdrawals: [],
+          authenticated: false,
+          aggregateCount: allWithdrawals.length,
+          storageMode: getStorageMode(),
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const authTimestamp = Number(rawAuthTs);
+    if (!isFreshTimestamp(authTimestamp)) {
+      return NextResponse.json(
+        {
+          withdrawals: [],
+          authenticated: false,
+          aggregateCount: allWithdrawals.length,
+          storageMode: getStorageMode(),
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const pubKey = await findAuthPublicKeyForPayAddress(payAddress);
+    if (!pubKey) {
+      return NextResponse.json(
+        {
+          withdrawals: [],
+          authenticated: false,
+          aggregateCount: allWithdrawals.length,
+          storageMode: getStorageMode(),
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const message = buildReadWithdrawalsAuthMessage({
+      payAddress,
+      authTimestamp,
+    });
+    const isValid = await verifyCanonicalSignature(message, authSig, pubKey);
+    if (!isValid) {
+      return NextResponse.json(
+        {
+          withdrawals: [],
+          authenticated: false,
+          aggregateCount: allWithdrawals.length,
+          storageMode: getStorageMode(),
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const payAddressHash = await hashPayAddress(payAddress);
+    const mine = allWithdrawals
+      .filter((w) => w.sourcePayAddressHash === payAddressHash)
+      .map((w) => {
+        const { sourcePayAddress: _omitLegacyPayAddress, ...safe } = w;
+        void _omitLegacyPayAddress;
+        return safe;
+      });
+
+    return NextResponse.json(
+      {
+        withdrawals: mine,
+        authenticated: true,
+        aggregateCount: allWithdrawals.length,
+        storageMode: getStorageMode(),
+      },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
+  } catch (err: unknown) {
+    if (err instanceof PrivateBlobConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+    const message =
+      err instanceof Error ? err.message : "Failed to load withdrawals.";
+    return NextResponse.json(
+      { ok: false, error: message },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
+}
+
+// Privacy invariant: never read or log contributor IP addresses.
 export async function POST(request: Request) {
   let body: RelayerWithdrawRequestBody;
   try {
@@ -87,12 +227,12 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json(
       { ok: false, error: "Invalid JSON request body." },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
   const recipientWalletAddress =
-    typeof body.recipientWalletAddress === "string"
+    typeof body?.recipientWalletAddress === "string"
       ? body.recipientWalletAddress.trim()
       : "";
   if (!EVM_ADDRESS_REGEX.test(recipientWalletAddress)) {
@@ -102,94 +242,276 @@ export async function POST(request: Request) {
         error:
           "Invalid recipientWalletAddress (expected a 0x-prefixed 40-hex-character BSC address).",
       },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  const sourcePayAddress =
+    typeof body?.sourcePayAddress === "string"
+      ? body.sourcePayAddress.trim()
+      : "";
+  if (!sourcePayAddress) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Field 'sourcePayAddress' (non-empty string) is required.",
+      },
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
   if (
-    typeof body.amountBnb !== "number" ||
-    !Number.isFinite(body.amountBnb) ||
-    body.amountBnb <= 0
+    !Array.isArray(body?.receiptIds) ||
+    body.receiptIds.length === 0 ||
+    !body.receiptIds.every(
+      (id): id is string => typeof id === "string" && id.trim().length > 0
+    )
   ) {
     return NextResponse.json(
       {
         ok: false,
-        error: "Invalid amountBnb (expected a finite number greater than 0).",
+        error:
+          "Field 'receiptIds' must be a non-empty array of unique settlement receipt IDs.",
       },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
-  const amountUsd =
-    typeof body.amountUsd === "number" &&
-    Number.isFinite(body.amountUsd) &&
-    body.amountUsd >= 0
-      ? Number(body.amountUsd.toFixed(2))
-      : 0;
+  const trimmedReceiptIds = body.receiptIds.map((id) => id.trim());
+  if (new Set(trimmedReceiptIds).size !== trimmedReceiptIds.length) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Field 'receiptIds' must not contain duplicate receipt IDs.",
+      },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+  const sortedReceiptIds = [...trimmedReceiptIds].sort();
 
-  const sourcePayAddress =
-    typeof body.sourcePayAddress === "string"
-      ? body.sourcePayAddress.trim()
+  const authSignatureBase64 =
+    typeof body?.authSignatureBase64 === "string"
+      ? body.authSignatureBase64.trim()
       : "";
-
-  const receiptIds = Array.isArray(body.receiptIds)
-    ? Array.from(
-        new Set(
-          body.receiptIds
-            .filter(
-              (id): id is string =>
-                typeof id === "string" && id.trim().length > 0
-            )
-            .map((id) => id.trim())
-        )
-      )
-    : [];
-
-  const sendAmountBnb = Number(
-    Math.min(
-      MAX_TESTNET_WITHDRAW_BNB,
-      Math.max(MIN_TESTNET_WITHDRAW_BNB, body.amountBnb)
-    ).toFixed(6)
-  );
-
-  const nonce =
-    typeof body.withdrawalNonce === "string" &&
-    body.withdrawalNonce.trim().length > 0
-      ? body.withdrawalNonce.trim()
-      : randomBytes(16).toString("hex");
-
-  const sortedReceiptIds = [...receiptIds].sort();
-  const withdrawalNullifier = keccak256(
-    toBytes(
-      JSON.stringify({
-        recipientWalletAddress: recipientWalletAddress.toLowerCase(),
-        sendAmountBnb: sendAmountBnb.toFixed(6),
-        sourcePayAddress,
-        receiptIds: sortedReceiptIds,
-        nonce,
-      })
-    )
-  );
-
-  const privateKey = getRelayerPrivateKey();
-  if (!privateKey) {
+  if (!isFreshTimestamp(body?.authTimestamp) || !authSignatureBase64) {
     return NextResponse.json(
       {
         ok: false,
         error:
-          "BSC_TESTNET_RELAYER_PRIVATE_KEY is not configured on the server.",
+          "Unauthorized: fresh authTimestamp and valid authSignatureBase64 are required.",
       },
-      { status: 503 }
+      { status: 401, headers: NO_STORE_HEADERS }
     );
   }
+  const authTimestamp = body.authTimestamp as number;
 
+  let acquiredLock = false;
   try {
-    const account = privateKeyToAccount(privateKey);
+    // Cryptographic Contributor Authentication
+    const pubKey = await findAuthPublicKeyForPayAddress(sourcePayAddress);
+    const authMessage = buildWithdrawAuthMessage({
+      recipientWalletAddress,
+      sourcePayAddress,
+      receiptIds: sortedReceiptIds,
+      authTimestamp,
+    });
+    if (
+      !pubKey ||
+      !(await verifyCanonicalSignature(authMessage, authSignatureBase64, pubKey))
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Unauthorized: invalid or unregistered contributor ECDSA P-256 withdrawal signature.",
+        },
+        { status: 401, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    // Atomic In-Flight Lock per receiptId
+    for (const rid of sortedReceiptIds) {
+      if (inFlightReceiptIds.has(rid)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "A withdrawal involving one or more of these receipts is already in progress.",
+          },
+          { status: 409, headers: NO_STORE_HEADERS }
+        );
+      }
+    }
+    for (const rid of sortedReceiptIds) {
+      inFlightReceiptIds.add(rid);
+    }
+    acquiredLock = true;
+
+    // Server Receipt Verification & Double-Withdraw Prevention
+    const [receipts, alreadyWithdrawn] = await Promise.all([
+      readServerReceipts(),
+      getWithdrawnReceiptIdSet(),
+    ]);
+
+    const receiptMap = new Map<string, SettlementReceipt>(
+      receipts.map((r: SettlementReceipt) => [r.id, r])
+    );
+
+    const matchedReceipts: SettlementReceipt[] = [];
+    for (const rid of sortedReceiptIds) {
+      const r = receiptMap.get(rid);
+      if (!r) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Settlement receipt '${rid}' not found.`,
+          },
+          { status: 404, headers: NO_STORE_HEADERS }
+        );
+      }
+      if (r.recipientPayAddress !== sourcePayAddress) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Receipt '${rid}' does not belong to the authenticated PayAddress.`,
+          },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+      if (alreadyWithdrawn.has(rid)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "One or more receipts have already been withdrawn.",
+          },
+          { status: 409, headers: NO_STORE_HEADERS }
+        );
+      }
+      matchedReceipts.push(r);
+    }
+
+    // 100% Server-Priced Withdrawal Calculation (ignoring any client amountBnb/amountUsd)
+    const verifiedTotalUsd = Number(
+      matchedReceipts
+        .reduce((sum, r) => sum + r.totalAmountUsd, 0)
+        .toFixed(2)
+    );
+    const verifiedTotalBnb = Number(
+      matchedReceipts
+        .reduce((sum, r) => sum + r.totalAmountBnb, 0)
+        .toFixed(6)
+    );
+
+    if (!Number.isFinite(verifiedTotalBnb) || verifiedTotalBnb <= 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Verified server receipts have a non-positive withdrawable tBNB balance.",
+        },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const sendAmountBnb = Number(
+      Math.min(
+        MAX_TESTNET_WITHDRAW_BNB,
+        Math.max(MIN_TESTNET_WITHDRAW_BNB, verifiedTotalBnb)
+      ).toFixed(6)
+    );
+
+    // Rate Limit & Daily Cap Enforcement
+    const sourcePayAddressHash = await hashPayAddress(sourcePayAddress);
+    const stats = await getRecentWithdrawalsStats(
+      RATE_LIMIT_WINDOW_MS,
+      sourcePayAddressHash
+    );
+    if (
+      stats.accountCount >= MAX_ACCOUNT_WITHDRAWALS_24H ||
+      stats.accountBnb + sendAmountBnb > MAX_ACCOUNT_BNB_24H + 1e-9 ||
+      stats.globalBnb + sendAmountBnb > MAX_GLOBAL_BNB_24H + 1e-9
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Withdrawal rate limit or 24-hour shielded pool cap exceeded. Please try again later.",
+        },
+        { status: 429, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    // On-Chain Entitlement Check (Strictly Fail-Closed!)
+    const nullifierBytes32List: `0x${string}`[] = [];
+    for (const r of matchedReceipts) {
+      const normalized = r.nullifierHash
+        ? normalizeBytes32(r.nullifierHash)
+        : null;
+      if (!normalized) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Receipt '${r.id}' does not contain a valid settlement nullifierHash.`,
+          },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+      nullifierBytes32List.push(normalized);
+    }
+
     const transport = createBscTransport(20_000);
     const publicClient = createPublicClient({
       chain: bscTestnet,
       transport,
     });
+
+    try {
+      const usedFlags = await Promise.all(
+        nullifierBytes32List.map((n) =>
+          checkSettlementNullifierUsedOnChain(publicClient, n)
+        )
+      );
+      if (usedFlags.some((used) => !used)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "On-chain entitlement check failed: one or more settlement receipt nullifiers are not burned on EgoShieldPool.",
+          },
+          { status: 403, headers: NO_STORE_HEADERS }
+        );
+      }
+    } catch {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Fail-closed: unable to verify settlement nullifiers on EgoShieldPool (BSC Testnet RPC unavailable).",
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    // Deterministic Withdrawal Nullifier (mathematically prevents duplicate unshielding)
+    const withdrawalNullifier = keccak256(
+      toBytes(
+        `egoshield:unshield:v1:${sourcePayAddressHash}:${sortedReceiptIds.join(",")}`
+      )
+    );
+
+    const privateKey = getRelayerPrivateKey();
+    if (!privateKey) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "BSC_TESTNET_RELAYER_PRIVATE_KEY is not configured on the server.",
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const account = privateKeyToAccount(privateKey);
     const walletClient = createWalletClient({
       account,
       chain: bscTestnet,
@@ -215,62 +537,30 @@ export async function POST(request: Request) {
           ok: false,
           error: "This withdrawal nullifier was already unshielded on-chain.",
         },
-        { status: 409 }
+        { status: 409, headers: NO_STORE_HEADERS }
       );
     }
 
-    let escrowTopUpTxHash: `0x${string}` | undefined;
+    // Strictly NO Relayer Auto-Drain: fail closed if EgoShieldPool escrow is insufficient
     if (poolBalanceWei < valueWei) {
-      const deficitWei = valueWei - poolBalanceWei;
-      if (relayerBalanceWei < deficitWei + MIN_TOPUP_GAS_BUFFER_WEI) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: `EgoShieldPool escrow (${formatEther(
-              poolBalanceWei
-            )} tBNB) and relayer (${formatEther(
-              relayerBalanceWei
-            )} tBNB) have insufficient tBNB to fund and unshield ${sendAmountBnb.toFixed(
-              6
-            )} tBNB plus gas.`,
-          },
-          { status: 503 }
-        );
-      }
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "EgoShieldPool escrow balance is insufficient to cover this withdrawal.",
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
 
-      const topUpHash = await walletClient.sendTransaction({
-        account,
-        chain: bscTestnet,
-        to: EGOSHIELD_POOL_ADDRESS,
-        value: deficitWei,
-      });
-
-      const topUpReceipt = await publicClient.waitForTransactionReceipt({
-        hash: topUpHash,
-        confirmations: 1,
-        timeout: 60_000,
-      });
-
-      if (topUpReceipt.status !== "success") {
-        return NextResponse.json(
-          {
-            ok: false,
-            txHash: topUpHash,
-            error:
-              "Failed to top up EgoShieldPool escrow contract before unshielding payout.",
-          },
-          { status: 500 }
-        );
-      }
-      escrowTopUpTxHash = topUpHash;
-    } else if (relayerBalanceWei === BigInt(0)) {
+    if (relayerBalanceWei === BigInt(0)) {
       return NextResponse.json(
         {
           ok: false,
           error:
             "BSC Testnet relayer has 0 tBNB to cover gas for EgoShieldPool.unshieldPayout.",
         },
-        { status: 503 }
+        { status: 503, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -285,20 +575,20 @@ export async function POST(request: Request) {
       ],
     });
 
-    const receipt = await publicClient.waitForTransactionReceipt({
+    const txReceipt = await publicClient.waitForTransactionReceipt({
       hash: txHash,
       confirmations: 1,
       timeout: 60_000,
     });
 
-    if (receipt.status !== "success") {
+    if (txReceipt.status !== "success") {
       return NextResponse.json(
         {
           ok: false,
           txHash,
           error: "On-chain EgoShieldPool.unshieldPayout transaction reverted.",
         },
-        { status: 500 }
+        { status: 500, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -307,17 +597,17 @@ export async function POST(request: Request) {
       id: `wd_${randomBytes(8).toString("hex")}`,
       withdrawnAt: new Date().toISOString(),
       recipientWalletAddress,
-      sourcePayAddress,
-      amountUsd,
+      sourcePayAddressHash,
+      amountUsd: verifiedTotalUsd,
       amountBnb: sendAmountBnb,
       txHash,
-      blockNumber: Number(receipt.blockNumber),
+      blockNumber: Number(txReceipt.blockNumber),
       chainId: bscTestnet.id,
       explorerUrl,
-      receiptIds,
+      receiptIds: sortedReceiptIds,
     };
 
-    await addServerWithdrawal(withdrawal);
+    await recordServerWithdrawalAtomic(withdrawal);
 
     return NextResponse.json(
       {
@@ -326,11 +616,27 @@ export async function POST(request: Request) {
         explorerUrl,
         withdrawalNullifier,
         escrowContractAddress: EGOSHIELD_POOL_ADDRESS,
-        ...(escrowTopUpTxHash ? { escrowTopUpTxHash } : {}),
       },
-      { status: 201 }
+      { status: 201, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
+    if (err instanceof DuplicateWithdrawalReceiptError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: err.message || "One or more receipts have already been withdrawn.",
+        },
+        { status: 409, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    if (err instanceof PrivateBlobConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const message =
       err instanceof Error
         ? err.message
@@ -342,7 +648,7 @@ export async function POST(request: Request) {
           ok: false,
           error: "This withdrawal nullifier was already unshielded on-chain.",
         },
-        { status: 409 }
+        { status: 409, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -351,9 +657,9 @@ export async function POST(request: Request) {
         {
           ok: false,
           error:
-            "EgoShieldPool escrow contract has insufficient tBNB balance to release this payout.",
+            "EgoShieldPool escrow balance is insufficient to cover this withdrawal.",
         },
-        { status: 503 }
+        { status: 503, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -364,16 +670,19 @@ export async function POST(request: Request) {
           error:
             "Configured relayer key is not authorized as EgoShieldPool operator.",
         },
-        { status: 503 }
+        { status: 503, headers: NO_STORE_HEADERS }
       );
     }
 
     return NextResponse.json(
-      {
-        ok: false,
-        error: message,
-      },
-      { status: 500 }
+      { ok: false, error: message },
+      { status: 500, headers: NO_STORE_HEADERS }
     );
+  } finally {
+    if (acquiredLock) {
+      for (const rid of sortedReceiptIds) {
+        inFlightReceiptIds.delete(rid);
+      }
+    }
   }
 }

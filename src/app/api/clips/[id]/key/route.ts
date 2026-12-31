@@ -6,6 +6,7 @@ import {
   EGOSHIELD_POOL_ADDRESS,
 } from "@/lib/egoshield-contract";
 import {
+  PrivateBlobConfigurationError,
   readServerReceipts,
   readServerSubmissions,
   sanitizeClipId,
@@ -79,6 +80,7 @@ async function checkNullifierUsedOnChain(
   }
 }
 
+// Privacy invariant: never read or log contributor IP headers.
 export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
@@ -125,7 +127,7 @@ export async function GET(
       );
     }
 
-    // Fair-Exchange Lock Check #2: Live On-Chain Nullifier Verification
+    // Fair-Exchange Lock Check #2: Mandatory Receipt + Live On-Chain Nullifier Verification (Strictly Fail-Closed)
     const receipts = await readServerReceipts();
     const receipt =
       (sub.settlementReceiptId
@@ -134,11 +136,35 @@ export async function GET(
       receipts.find((r) => r.submissionIds.includes(sub.id)) ??
       null;
 
-    let onChainVerified = false;
+    if (!receipt || !receipt.nullifierHash) {
+      return NextResponse.json(
+        {
+          ok: false,
+          locked: true,
+          onChainVerified: false,
+          error:
+            "Fair-Exchange Lock: no settlement receipt with an on-chain nullifier exists for this clip. Key release refused.",
+        },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
+    }
 
-    if (receipt?.nullifierHash) {
-      const nullifierBytes32 = normalizeBytes32(receipt.nullifierHash);
-      if (!nullifierBytes32) {
+    const nullifierBytes32 = normalizeBytes32(receipt.nullifierHash);
+    if (!nullifierBytes32) {
+      return NextResponse.json(
+        {
+          ok: false,
+          locked: true,
+          onChainVerified: false,
+          error: "On-chain nullifier verification failed on EgoShieldPool.",
+        },
+        { status: 403, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    try {
+      const used = await checkNullifierUsedOnChain(nullifierBytes32);
+      if (!used) {
         return NextResponse.json(
           {
             ok: false,
@@ -149,27 +175,17 @@ export async function GET(
           { status: 403, headers: NO_STORE_HEADERS }
         );
       }
-
-      try {
-        const used = await checkNullifierUsedOnChain(nullifierBytes32);
-        if (!used) {
-          // Fail closed: settlement receipt nullifier was not burned on EgoShieldPool
-          return NextResponse.json(
-            {
-              ok: false,
-              locked: true,
-              onChainVerified: false,
-              error:
-                "On-chain nullifier verification failed on EgoShieldPool.",
-            },
-            { status: 403, headers: NO_STORE_HEADERS }
-          );
-        }
-        onChainVerified = true;
-      } catch {
-        // RPC unreachable (e.g. offline local dev): preserve receipt's recorded status
-        onChainVerified = Boolean(receipt.isLiveTestnetTx);
-      }
+    } catch {
+      return NextResponse.json(
+        {
+          ok: false,
+          locked: true,
+          onChainVerified: false,
+          error:
+            "Fail-closed: unable to verify settlement nullifier on EgoShieldPool (BSC Testnet RPC unavailable). Key release refused.",
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
     }
 
     if (!sub.wrappedKeyBase64 || !sub.wrappedKeyBase64.trim()) {
@@ -192,11 +208,17 @@ export async function GET(
         encryptionIvHex: sub.encryptionIvHex,
         encryptionKeyFingerprint: sub.encryptionKeyFingerprint,
         clipMimeType: sub.clipMimeType,
-        onChainVerified,
+        onChainVerified: true,
       },
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
+    if (err instanceof PrivateBlobConfigurationError) {
+      return NextResponse.json(
+        { ok: false, locked: true, onChainVerified: false, error: err.message },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
     const message =
       err instanceof Error
         ? err.message

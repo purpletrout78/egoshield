@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
   createPublicClient,
@@ -10,15 +10,27 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
 import {
+  buildLabApproveAuthMessage,
+  DEMO_LAB_AUTH_PUBLIC_JWK,
+  isFreshTimestamp,
+  isValidEcP256PublicJwk,
+  stripPrivateJwkFields,
+  verifyCanonicalSignature,
+} from "@/lib/auth-signature";
+import {
   EGOSHIELD_POOL_ABI,
   EGOSHIELD_POOL_ADDRESS,
 } from "@/lib/egoshield-contract";
+import { sanitizeSubmissionForClient } from "@/lib/lab-keys";
 import {
   addServerReceipt,
   addServerSubmission,
+  findAuthPublicKeyForPayAddress,
   markServerSubmissionsSettled,
+  PrivateBlobConfigurationError,
   readServerReceipts,
   readServerSubmissions,
+  readServerTasks,
 } from "@/lib/server-store";
 import type {
   PrivacyProtocol,
@@ -38,9 +50,22 @@ const FALLBACK_BSC_TESTNET_RPC = "https://bsc-testnet-rpc.publicnode.com";
 const PROTOCOL: PrivacyProtocol = "Nym + AnomaPay";
 const CHAIN_ID = 97;
 const CHAIN_NAME = "BNB Smart Chain Testnet";
+const BNB_USD_RATE = 620;
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store",
+} as const;
+
+const inFlightApproveSubmissionIds = new Set<string>();
 
 function sha256(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex");
+}
+
+function isTimingSafeStringEqual(provided: string, expected: string): boolean {
+  const providedDigest = createHash("sha256").update(provided, "utf8").digest();
+  const expectedDigest = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(providedDigest, expectedDigest);
 }
 
 function createBscTransport(timeoutMs: number) {
@@ -61,19 +86,50 @@ function getRelayerPrivateKey(): Hex | null {
   return normalized as Hex;
 }
 
-interface ApproveClipRequestBody {
-  submissionId?: unknown;
+function sanitizeReceiptForResponse(
+  receipt: SettlementReceipt | null
+): SettlementReceipt | null {
+  if (!receipt) return null;
+  const { contributorAuthPublicKeyJwk: _omitKey, ...clean } = receipt;
+  void _omitKey;
+  return clean;
 }
 
-// Privacy invariant: never read or log x-forwarded-for or contributor IP addresses.
+interface ApproveClipRequestBody {
+  submissionId?: unknown;
+  authTimestamp?: unknown;
+  labSignatureBase64?: unknown;
+}
+
+// Privacy invariant: never read or log contributor IP addresses.
 export async function POST(request: Request) {
+  // Lab Auth Gate #1: Optional Server Production Secret (timingSafeEqual)
+  const requiredLabApiKey = process.env.EGOSHIELD_LAB_API_KEY?.trim();
+  if (requiredLabApiKey) {
+    const providedLabKey =
+      request.headers.get("x-egoshield-lab-key")?.trim() ?? "";
+    if (
+      !providedLabKey ||
+      !isTimingSafeStringEqual(providedLabKey, requiredLabApiKey)
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Unauthorized: missing or invalid x-egoshield-lab-key credential.",
+        },
+        { status: 401, headers: NO_STORE_HEADERS }
+      );
+    }
+  }
+
   let body: ApproveClipRequestBody;
   try {
     body = (await request.json()) as ApproveClipRequestBody;
   } catch {
     return NextResponse.json(
       { ok: false, error: "Invalid JSON request body." },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -85,106 +141,169 @@ export async function POST(request: Request) {
         ok: false,
         error: "Field 'submissionId' (non-empty string) is required.",
       },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
-  let submissions: SubmissionRecord[];
-  try {
-    submissions = await readServerSubmissions();
-  } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : "Failed to load submissions.";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
-  }
-
-  const sub = submissions.find((item) => item.id === submissionId);
-  if (!sub) {
-    return NextResponse.json(
-      { ok: false, error: `Submission '${submissionId}' not found.` },
-      { status: 404 }
-    );
-  }
-
-  if (sub.status === "settled_privately") {
-    const receipts = await readServerReceipts();
-    const existingReceipt =
-      (sub.settlementReceiptId
-        ? receipts.find((r) => r.id === sub.settlementReceiptId)
-        : undefined) ??
-      receipts.find((r) => r.submissionIds.includes(sub.id)) ??
-      null;
-
-    return NextResponse.json(
-      {
-        ok: true,
-        alreadySettled: true,
-        submission: sub,
-        receipt: existingReceipt,
-        ...(existingReceipt?.txHash
-          ? {
-              explorerUrl: `https://testnet.bscscan.com/tx/${existingReceipt.txHash}`,
-            }
-          : {}),
-      },
-      { status: 200 }
-    );
-  }
-
-  const privateKey = getRelayerPrivateKey();
-  if (!privateKey) {
+  // Lab Auth Gate #2: Always-On ECDSA P-256 Signature
+  const labSignatureBase64 =
+    typeof body.labSignatureBase64 === "string"
+      ? body.labSignatureBase64.trim()
+      : "";
+  if (!isFreshTimestamp(body.authTimestamp) || !labSignatureBase64) {
     return NextResponse.json(
       {
         ok: false,
-        error: "BSC_TESTNET_RELAYER_PRIVATE_KEY is not configured on server.",
+        error:
+          "Unauthorized: fresh authTimestamp and valid labSignatureBase64 are required.",
       },
-      { status: 503 }
+      { status: 401, headers: NO_STORE_HEADERS }
     );
   }
 
-  const settledAt = new Date().toISOString();
-  const recipientPayAddress =
-    sub.contributorPayAddress?.trim() || "anoma1-egoshield-pool";
-  const submissionIds = [sub.id];
-  const totalAmountUsd = Number(sub.payoutUsd.toFixed(2));
-  const totalAmountBnb = Number(
-    (sub.payoutBnbEstimate || sub.payoutUsd / 620).toFixed(6)
+  const labAuthMessage = buildLabApproveAuthMessage({
+    submissionId,
+    authTimestamp: body.authTimestamp as number,
+  });
+  const labSigValid = await verifyCanonicalSignature(
+    labAuthMessage,
+    labSignatureBase64,
+    DEMO_LAB_AUTH_PUBLIC_JWK
   );
+  if (!labSigValid) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Unauthorized: invalid Robotics Lab ECDSA P-256 signature.",
+      },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
+  }
 
-  const contentRoot = sha256(JSON.stringify([sub.contentCommitmentSha256]));
-  const nullifierHash = sha256(
-    JSON.stringify({ submissionIds, recipientPayAddress, settledAt })
-  );
-  const poolCommitment = sha256(
-    JSON.stringify({
-      protocol: PROTOCOL,
-      chainId: CHAIN_ID,
-      contentCommitments: [sub.contentCommitmentSha256],
-      totalAmountUsd,
-      totalAmountBnb,
-      nullifierHash,
-    })
-  );
-  const selectiveDisclosureProof = sha256(
-    JSON.stringify({
-      schema: "egoshield.selective-disclosure.v1",
-      protocol: PROTOCOL,
-      chainId: CHAIN_ID,
-      recipientPayAddress,
-      submissionIds,
-      totalAmountUsd,
-      totalAmountBnb,
-      nullifierHash,
-      poolCommitment,
-      settledAt,
-    })
-  );
-
-  const poolCommitmentBytes32 = `0x${poolCommitment}` as `0x${string}`;
-  const nullifierHashBytes32 = `0x${nullifierHash}` as `0x${string}`;
-  const contentRootBytes32 = `0x${contentRoot}` as `0x${string}`;
-
+  let acquiredLock = false;
   try {
+    const [submissions, tasks] = await Promise.all([
+      readServerSubmissions(),
+      readServerTasks(),
+    ]);
+
+    const sub = submissions.find((item) => item.id === submissionId);
+    if (!sub) {
+      return NextResponse.json(
+        { ok: false, error: `Submission '${submissionId}' not found.` },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    if (sub.status === "settled_privately") {
+      const receipts = await readServerReceipts();
+      const existingReceipt =
+        (sub.settlementReceiptId
+          ? receipts.find((r) => r.id === sub.settlementReceiptId)
+          : undefined) ??
+        receipts.find((r) => r.submissionIds.includes(sub.id)) ??
+        null;
+
+      return NextResponse.json(
+        {
+          ok: true,
+          alreadySettled: true,
+          submission: sanitizeSubmissionForClient(sub),
+          receipt: sanitizeReceiptForResponse(existingReceipt),
+          ...(existingReceipt?.txHash
+            ? {
+                explorerUrl: `https://testnet.bscscan.com/tx/${existingReceipt.txHash}`,
+              }
+            : {}),
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const privateKey = getRelayerPrivateKey();
+    if (!privateKey) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "BSC_TESTNET_RELAYER_PRIVATE_KEY is not configured on server.",
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    if (inFlightApproveSubmissionIds.has(sub.id)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Approval settlement for submission '${sub.id}' is already in progress.`,
+        },
+        { status: 409, headers: NO_STORE_HEADERS }
+      );
+    }
+    inFlightApproveSubmissionIds.add(sub.id);
+    acquiredLock = true;
+
+    // Server-Authoritative Payout Recomputation from stored submission + task
+    const task = tasks.find((t) => t.id === sub.taskId);
+    const durationSec = task
+      ? Math.max(1, Math.min(task.maxDurationSec, Math.round(sub.durationSec)))
+      : Math.max(1, Math.round(sub.durationSec));
+    const totalAmountUsd = task
+      ? Math.max(
+          0.05,
+          Number(((durationSec / 60) * task.ratePerMinUsd).toFixed(2))
+        )
+      : Math.max(0.05, Number(sub.payoutUsd.toFixed(2)));
+    const totalAmountBnb = Number((totalAmountUsd / BNB_USD_RATE).toFixed(6));
+
+    const settledAt = new Date().toISOString();
+    const recipientPayAddress =
+      sub.contributorPayAddress?.trim() || "anoma1-egoshield-pool";
+    const submissionIds = [sub.id];
+
+    const boundContributorPubKey =
+      sub.contributorAuthPublicKeyJwk &&
+      isValidEcP256PublicJwk(sub.contributorAuthPublicKeyJwk)
+        ? stripPrivateJwkFields(sub.contributorAuthPublicKeyJwk)
+        : sub.contributorPayAddress?.trim()
+          ? await findAuthPublicKeyForPayAddress(
+              sub.contributorPayAddress.trim()
+            )
+          : null;
+
+    const contentRoot = sha256(JSON.stringify([sub.contentCommitmentSha256]));
+    const nullifierHash = sha256(
+      JSON.stringify({ submissionIds, recipientPayAddress, settledAt })
+    );
+    const poolCommitment = sha256(
+      JSON.stringify({
+        protocol: PROTOCOL,
+        chainId: CHAIN_ID,
+        contentCommitments: [sub.contentCommitmentSha256],
+        totalAmountUsd,
+        totalAmountBnb,
+        nullifierHash,
+      })
+    );
+    const selectiveDisclosureProof = sha256(
+      JSON.stringify({
+        schema: "egoshield.selective-disclosure.v1",
+        protocol: PROTOCOL,
+        chainId: CHAIN_ID,
+        recipientPayAddress,
+        submissionIds,
+        totalAmountUsd,
+        totalAmountBnb,
+        nullifierHash,
+        poolCommitment,
+        settledAt,
+      })
+    );
+
+    const poolCommitmentBytes32 = `0x${poolCommitment}` as `0x${string}`;
+    const nullifierHashBytes32 = `0x${nullifierHash}` as `0x${string}`;
+    const contentRootBytes32 = `0x${contentRoot}` as `0x${string}`;
+
     const account = privateKeyToAccount(privateKey);
     const transport = createBscTransport(20_000);
     const publicClient = createPublicClient({
@@ -211,7 +330,7 @@ export async function POST(request: Request) {
           contractAddress: EGOSHIELD_POOL_ADDRESS,
           error: "This payout nullifier was already settled on-chain.",
         },
-        { status: 409 }
+        { status: 409, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -241,7 +360,7 @@ export async function POST(request: Request) {
           contractAddress: EGOSHIELD_POOL_ADDRESS,
           error: "On-chain settleShieldedBatch transaction reverted.",
         },
-        { status: 500 }
+        { status: 500, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -261,6 +380,14 @@ export async function POST(request: Request) {
       poolCommitment,
       contentRoot,
       recipientPayAddress,
+      ...(boundContributorPubKey &&
+      isValidEcP256PublicJwk(boundContributorPubKey)
+        ? {
+            contributorAuthPublicKeyJwk: stripPrivateJwkFields(
+              boundContributorPubKey
+            ),
+          }
+        : {}),
       submissionIds,
       totalAmountUsd,
       totalAmountBnb,
@@ -280,6 +407,9 @@ export async function POST(request: Request) {
     };
     const updatedSub: SubmissionRecord = {
       ...settledSub,
+      durationSec,
+      payoutUsd: totalAmountUsd,
+      payoutBnbEstimate: totalAmountBnb,
       status: "settled_privately",
       settlementReceiptId: receipt.id,
       labApprovedAt: settledAt,
@@ -291,13 +421,24 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: true,
-        receipt,
-        submission: updatedSub,
+        receipt: sanitizeReceiptForResponse(receipt),
+        submission: sanitizeSubmissionForClient(updatedSub),
         explorerUrl,
       },
-      { status: 201 }
+      { status: 201, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
+    if (err instanceof PrivateBlobConfigurationError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          contractAddress: EGOSHIELD_POOL_ADDRESS,
+          error: err.message,
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const message =
       err instanceof Error
         ? err.message
@@ -310,7 +451,7 @@ export async function POST(request: Request) {
           contractAddress: EGOSHIELD_POOL_ADDRESS,
           error: "This payout nullifier was already settled on-chain.",
         },
-        { status: 409 }
+        { status: 409, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -320,7 +461,11 @@ export async function POST(request: Request) {
         contractAddress: EGOSHIELD_POOL_ADDRESS,
         error: message,
       },
-      { status: 500 }
+      { status: 500, headers: NO_STORE_HEADERS }
     );
+  } finally {
+    if (acquiredLock) {
+      inFlightApproveSubmissionIds.delete(submissionId);
+    }
   }
 }

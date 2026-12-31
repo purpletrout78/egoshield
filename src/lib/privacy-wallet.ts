@@ -6,7 +6,15 @@ import type {
   SubmissionRecord,
   WithdrawalRecord,
 } from "@/types/egoshield";
-import { encodeBase58, randomHex, sha256Hex } from "@/lib/crypto";
+import {
+  buildSettleAuthMessage,
+  buildWithdrawAuthMessage,
+  generateDeviceAuthKeypair,
+  isValidEcP256PublicJwk,
+  signCanonicalPayload,
+  stripPrivateJwkFields,
+} from "@/lib/auth-signature";
+import { sha256Hex } from "@/lib/crypto";
 import { EGOSHIELD_POOL_ADDRESS } from "@/lib/egoshield-contract";
 
 export const BSC_TESTNET_CONFIG = {
@@ -121,31 +129,85 @@ function stripHexPrefix(hex: string): string {
   return hex.startsWith("0x") ? hex.slice(2) : hex;
 }
 
-async function generateFallbackShieldedKeyring(): Promise<ShieldedKeyring> {
-  const authorityKeyHex = randomHex(32);
-  const nullifierKeyHex = randomHex(32);
-  const discoveryKeyHex = randomHex(32);
-  const encryptionKeyHex = randomHex(32);
-
-  const payloadHashHex = await sha256Hex(
-    `anoma1:payaddress:v1:${authorityKeyHex}:${discoveryKeyHex}:${encryptionKeyHex}`
+function isValidEcP256PrivateJwk(raw: unknown): raw is JsonWebKey {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return false;
+  }
+  const jwk = raw as JsonWebKey;
+  return (
+    jwk.kty === "EC" &&
+    jwk.crv === "P-256" &&
+    typeof jwk.x === "string" &&
+    jwk.x.length > 20 &&
+    typeof jwk.y === "string" &&
+    jwk.y.length > 20 &&
+    typeof jwk.d === "string" &&
+    jwk.d.length > 20
   );
-  const payloadBytes = hexToBytes(payloadHashHex);
+}
 
-  const versionedPayload = new Uint8Array(1 + payloadBytes.length);
-  versionedPayload[0] = 0x01;
-  versionedPayload.set(payloadBytes, 1);
+/**
+ * Ensures a ShieldedKeyring carries a valid client-side ECDSA P-256 device auth
+ * keypair bound to its PayAddress, generating one when missing (e.g. legacy backups).
+ */
+export async function ensureKeyringAuthKeys(
+  keyring: ShieldedKeyring
+): Promise<ShieldedKeyring> {
+  if (
+    isValidEcP256PublicJwk(keyring.authPublicKeyJwk) &&
+    isValidEcP256PrivateJwk(keyring.authPrivateKeyJwk)
+  ) {
+    return keyring;
+  }
 
-  const checksumHex = await sha256Hex(versionedPayload);
-  const checksumBytes = hexToBytes(checksumHex).slice(0, 4);
+  const { authPublicKeyJwk, authPrivateKeyJwk } =
+    await generateDeviceAuthKeypair();
+  return {
+    ...keyring,
+    authPublicKeyJwk,
+    authPrivateKeyJwk,
+  };
+}
 
-  const addressBytes = new Uint8Array(
-    versionedPayload.length + checksumBytes.length
-  );
-  addressBytes.set(versionedPayload, 0);
-  addressBytes.set(checksumBytes, versionedPayload.length);
+/**
+ * Generates an AnomaPay shielded keyring strictly using `@anomaorg/anoma-app-sdk`
+ * (135-byte CRC32-checksummed PayAddress + 4 independent keys) plus a WebCrypto
+ * ECDSA P-256 device authentication keypair. Never degrades to unverified fallback keys.
+ */
+export async function generateShieldedKeyring(): Promise<ShieldedKeyring> {
+  let payAddress: string;
+  let authorityKeyHex: string;
+  let nullifierKeyHex: string;
+  let discoveryKeyHex: string;
+  let encryptionKeyHex: string;
+  let sdkKeyringJson: string;
 
-  const payAddress = `anoma1${encodeBase58(addressBytes)}`;
+  try {
+    const sdk = await import("@anomaorg/anoma-app-sdk");
+    const keyring = sdk.createUserKeyring();
+    payAddress = sdk.getPayAddressFromKeyring(keyring);
+    const decoded = sdk.decodePayAddress(payAddress);
+    const serialized = sdk.toUserKeyringJson(keyring);
+
+    authorityKeyHex =
+      bytesToHex(decoded.authorityPublicKey) ||
+      stripHexPrefix(serialized.authorityKeyPair.publicKey ?? "");
+    nullifierKeyHex =
+      bytesToHex(decoded.nullifierKeyCommitment) ||
+      stripHexPrefix(serialized.nullifierKeyPair.cnk ?? "");
+    discoveryKeyHex =
+      bytesToHex(decoded.discoveryPublicKey) ||
+      stripHexPrefix(serialized.discoveryKeyPair.publicKey ?? "");
+    encryptionKeyHex =
+      bytesToHex(decoded.encryptionPublicKey) ||
+      stripHexPrefix(serialized.encryptionKeyPair.publicKey ?? "");
+    sdkKeyringJson = JSON.stringify(serialized);
+  } catch {
+    throw new Error("AnomaPay SDK failed to initialize shielded keyring.");
+  }
+
+  const { authPublicKeyJwk, authPrivateKeyJwk } =
+    await generateDeviceAuthKeypair();
 
   return {
     payAddress,
@@ -153,54 +215,12 @@ async function generateFallbackShieldedKeyring(): Promise<ShieldedKeyring> {
     nullifierKeyHex,
     discoveryKeyHex,
     encryptionKeyHex,
-    sdkBacked: false,
+    authPublicKeyJwk,
+    authPrivateKeyJwk,
+    sdkKeyringJson,
+    sdkBacked: true,
     createdAt: new Date().toISOString(),
   };
-}
-
-/**
- * Generates an AnomaPay shielded keyring using `@anomaorg/anoma-app-sdk` on the client
- * (135-byte CRC32-checksummed PayAddress + 4 independent keys), with a Web Crypto fallback
- * if WASM/SDK initialization is unavailable in a restricted environment.
- */
-export async function generateShieldedKeyring(): Promise<ShieldedKeyring> {
-  if (typeof window !== "undefined") {
-    try {
-      const sdk = await import("@anomaorg/anoma-app-sdk");
-      const keyring = sdk.createUserKeyring();
-      const payAddress = sdk.getPayAddressFromKeyring(keyring);
-      const decoded = sdk.decodePayAddress(payAddress);
-      const serialized = sdk.toUserKeyringJson(keyring);
-
-      const authorityKeyHex =
-        bytesToHex(decoded.authorityPublicKey) ||
-        stripHexPrefix(serialized.authorityKeyPair.publicKey ?? "");
-      const nullifierKeyHex =
-        bytesToHex(decoded.nullifierKeyCommitment) ||
-        stripHexPrefix(serialized.nullifierKeyPair.cnk ?? "");
-      const discoveryKeyHex =
-        bytesToHex(decoded.discoveryPublicKey) ||
-        stripHexPrefix(serialized.discoveryKeyPair.publicKey ?? "");
-      const encryptionKeyHex =
-        bytesToHex(decoded.encryptionPublicKey) ||
-        stripHexPrefix(serialized.encryptionKeyPair.publicKey ?? "");
-
-      return {
-        payAddress,
-        authorityKeyHex,
-        nullifierKeyHex,
-        discoveryKeyHex,
-        encryptionKeyHex,
-        sdkKeyringJson: JSON.stringify(serialized),
-        sdkBacked: true,
-        createdAt: new Date().toISOString(),
-      };
-    } catch {
-      // Fall back to deterministic Web Crypto derivation if WASM fails
-    }
-  }
-
-  return generateFallbackShieldedKeyring();
 }
 
 const KEYRING_BACKUP_SCHEMA = "egoshield.anomapay-keyring-backup.v1" as const;
@@ -260,7 +280,28 @@ export async function exportEncryptedKeyringBackup(
     ["encrypt"]
   );
 
-  const plaintextBytes = new TextEncoder().encode(JSON.stringify(keyring));
+  const payloadToEncrypt: ShieldedKeyring = {
+    payAddress: keyring.payAddress,
+    authorityKeyHex: keyring.authorityKeyHex,
+    nullifierKeyHex: keyring.nullifierKeyHex,
+    discoveryKeyHex: keyring.discoveryKeyHex,
+    encryptionKeyHex: keyring.encryptionKeyHex,
+    ...(isValidEcP256PublicJwk(keyring.authPublicKeyJwk)
+      ? { authPublicKeyJwk: stripPrivateJwkFields(keyring.authPublicKeyJwk) }
+      : {}),
+    ...(isValidEcP256PrivateJwk(keyring.authPrivateKeyJwk)
+      ? { authPrivateKeyJwk: keyring.authPrivateKeyJwk }
+      : {}),
+    ...(typeof keyring.sdkKeyringJson === "string"
+      ? { sdkKeyringJson: keyring.sdkKeyringJson }
+      : {}),
+    sdkBacked: Boolean(keyring.sdkBacked),
+    createdAt: keyring.createdAt,
+  };
+
+  const plaintextBytes = new TextEncoder().encode(
+    JSON.stringify(payloadToEncrypt)
+  );
   const ciphertextBuffer = await subtle.encrypt(
     { name: "AES-GCM", iv },
     aesKey,
@@ -462,6 +503,14 @@ export async function restoreEncryptedKeyringBackup(
     nullifierKeyHex: restoredRaw.nullifierKeyHex,
     discoveryKeyHex: restoredRaw.discoveryKeyHex,
     encryptionKeyHex: restoredRaw.encryptionKeyHex,
+    ...(isValidEcP256PublicJwk(restoredRaw.authPublicKeyJwk)
+      ? {
+          authPublicKeyJwk: stripPrivateJwkFields(restoredRaw.authPublicKeyJwk),
+        }
+      : {}),
+    ...(isValidEcP256PrivateJwk(restoredRaw.authPrivateKeyJwk)
+      ? { authPrivateKeyJwk: restoredRaw.authPrivateKeyJwk }
+      : {}),
     sdkKeyringJson:
       typeof restoredRaw.sdkKeyringJson === "string"
         ? restoredRaw.sdkKeyringJson
@@ -510,7 +559,7 @@ export async function restoreEncryptedKeyringBackup(
     }
   }
 
-  return restored;
+  return ensureKeyringAuthKeys(restored);
 }
 
 const BASE58_ALPHABET =
@@ -1026,83 +1075,71 @@ export async function verifySelectiveDisclosureReceipt(
 }
 
 export interface ShieldedSettlementParams {
-  submissions: SubmissionRecord[];
-  recipientPayAddress: string;
-  protocol: PrivacyProtocol;
+  submissions?: SubmissionRecord[];
+  submissionIds?: string[];
+  keyring: ShieldedKeyring;
+  recipientPayAddress?: string;
+  protocol?: PrivacyProtocol;
 }
 
 /**
- * Executes a real gasless on-chain shielded batch settlement via
+ * Executes a signed, gasless on-chain shielded batch settlement via
  * `POST /api/relayer-settle` -> `EgoShieldPool.settleShieldedBatch(...)`
- * on BNB Smart Chain Testnet (Chain ID 97).
- * Uses pure AnomaPay shielded PayAddresses—zero browser wallet extension needed.
+ * on BNB Smart Chain Testnet (Chain ID 97) and returns the authoritative
+ * server-minted `SettlementReceipt`. Never fabricates client-side receipts.
  */
-export async function executeShieldedSettlement(
+export async function settleSubmissionsPrivately(
   params: ShieldedSettlementParams
 ): Promise<SettlementReceipt> {
-  const { submissions, recipientPayAddress, protocol } = params;
+  const rawIds = Array.isArray(params.submissionIds)
+    ? params.submissionIds
+    : Array.isArray(params.submissions)
+      ? params.submissions.map((s) => s.id)
+      : [];
 
-  if (!Array.isArray(submissions) || submissions.length === 0) {
+  const submissionIds = Array.from(
+    new Set(
+      rawIds
+        .filter(
+          (id): id is string => typeof id === "string" && id.trim().length > 0
+        )
+        .map((id) => id.trim())
+    )
+  );
+
+  if (submissionIds.length === 0) {
     throw new Error("Select at least one verified POV submission to settle.");
   }
-  if (submissions.length > 65_535) {
-    throw new Error("Batch size exceeds the maximum of 65,535 clips per settlement.");
+  if (submissionIds.length > 65_535) {
+    throw new Error(
+      "Batch size exceeds the maximum of 65,535 clips per settlement."
+    );
   }
 
-  const normalizedRecipient = recipientPayAddress.trim();
-  if (!isValidPayAddress(normalizedRecipient)) {
+  if (!params.keyring) {
+    throw new Error("A valid AnomaPay shielded keyring is required to settle.");
+  }
+
+  const upgradedKeyring = await ensureKeyringAuthKeys(params.keyring);
+  const recipientPayAddress = (
+    params.recipientPayAddress ?? upgradedKeyring.payAddress
+  ).trim();
+
+  if (!isValidPayAddress(recipientPayAddress)) {
     throw new Error(
       "Invalid AnomaPay shielded recipient address. Generate or enter a valid PayAddress before settling."
     );
   }
 
-  const settledAt = new Date().toISOString();
-  const submissionIds = submissions.map((s) => s.id);
-
-  const totalAmountUsd = Number(
-    submissions.reduce((sum, s) => sum + s.payoutUsd, 0).toFixed(2)
-  );
-  const totalAmountBnb = Number(
-    submissions.reduce((sum, s) => sum + s.payoutBnbEstimate, 0).toFixed(6)
-  );
-
-  const sortedContentCommitments = submissions
-    .map((s) => s.contentCommitmentSha256)
-    .sort();
-  const contentRoot = await sha256Hex(JSON.stringify(sortedContentCommitments));
-
-  const nullifierHash = await sha256Hex(
-    JSON.stringify({
-      submissionIds,
-      recipientPayAddress: normalizedRecipient,
-      settledAt,
-    })
-  );
-
-  const poolCommitment = await sha256Hex(
-    JSON.stringify({
-      protocol,
-      chainId: BSC_TESTNET_CONFIG.chainId,
-      contentCommitments: submissions.map((s) => s.contentCommitmentSha256),
-      totalAmountUsd,
-      totalAmountBnb,
-      nullifierHash,
-    })
-  );
-
-  const selectiveDisclosureProof = await sha256Hex(
-    JSON.stringify({
-      schema: "egoshield.selective-disclosure.v1",
-      protocol,
-      chainId: BSC_TESTNET_CONFIG.chainId,
-      recipientPayAddress: normalizedRecipient,
-      submissionIds,
-      totalAmountUsd,
-      totalAmountBnb,
-      nullifierHash,
-      poolCommitment,
-      settledAt,
-    })
+  const authTimestamp = Date.now();
+  const authMessage = buildSettleAuthMessage({
+    submissionIds,
+    recipientPayAddress,
+    authTimestamp,
+  });
+  const authSignatureBase64 = await signCanonicalPayload(
+    authMessage,
+    upgradedKeyring.authPrivateKeyJwk!
   );
 
   let res: Response;
@@ -1111,12 +1148,10 @@ export async function executeShieldedSettlement(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        poolCommitment,
-        nullifierHash,
-        contentRoot,
-        clipCount: submissions.length,
-        recipientPayAddress: normalizedRecipient,
         submissionIds,
+        recipientPayAddress,
+        authTimestamp,
+        authSignatureBase64,
       }),
     });
   } catch (err: unknown) {
@@ -1129,66 +1164,49 @@ export async function executeShieldedSettlement(
 
   const data = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
-    txHash?: string;
-    blockNumber?: number;
-    contractAddress?: string;
-    relayerAddress?: string;
+    receipt?: SettlementReceipt;
     error?: string;
   };
 
   if (!res.ok || !data.ok) {
     throw new Error(
       data.error ||
-        "Gasless BSC Testnet relayer could not settle transaction."
+        `Gasless BSC Testnet relayer could not settle transaction (HTTP ${res.status}).`
     );
   }
 
-  if (typeof data.txHash !== "string" || !data.txHash.startsWith("0x")) {
+  if (
+    !data.receipt ||
+    typeof data.receipt.id !== "string" ||
+    typeof data.receipt.txHash !== "string" ||
+    !data.receipt.txHash.startsWith("0x")
+  ) {
     throw new Error(
-      "Gasless BSC Testnet relayer returned an invalid transaction hash."
+      "Gasless BSC Testnet relayer returned an invalid settlement receipt."
     );
   }
 
-  return {
-    id: `rcpt_${randomHex(8)}`,
-    settledAt,
-    chainId: BSC_TESTNET_CONFIG.chainId,
-    chainName: BSC_TESTNET_CONFIG.chainName,
-    protocol,
-    contractAddress: data.contractAddress || EGOSHIELD_POOL_ADDRESS,
-    txHash: data.txHash,
-    blockNumber:
-      typeof data.blockNumber === "number" && Number.isFinite(data.blockNumber)
-        ? data.blockNumber
-        : undefined,
-    isLiveTestnetTx: true,
-    settlementMode: "relayer",
-    relayerAddress: data.relayerAddress,
-    nullifierHash,
-    poolCommitment,
-    contentRoot,
-    recipientPayAddress: normalizedRecipient,
-    submissionIds,
-    totalAmountUsd,
-    totalAmountBnb,
-    selectiveDisclosureProof,
-  };
+  return data.receipt;
 }
+
+export const executeShieldedSettlement = settleSubmissionsPrivately;
 
 const EVM_WALLET_ADDRESS_REGEX = /^0x[0-9a-fA-F]{40}$/;
 
 export interface WithdrawShieldedBalanceParams {
   recipientWalletAddress: string;
-  amountBnb: number;
-  amountUsd: number;
-  sourcePayAddress: string;
+  keyring: ShieldedKeyring;
   receiptIds: string[];
+  sourcePayAddress?: string;
+  amountBnb?: number;
+  amountUsd?: number;
 }
 
 /**
  * Step 2: Unshields / cashes out tBNB on BNB Smart Chain Testnet (Chain 97)
- * from the funded EgoShield relayer directly to any `0x...` BSC wallet address.
- * Never fabricates transactions on failure.
+ * from the EgoShieldPool escrow directly to any `0x...` BSC wallet address.
+ * Signed with the contributor's device ECDSA P-256 key; amounts are computed
+ * strictly server-side from authoritative receipts. Never fabricates transactions.
  */
 export async function withdrawShieldedBalanceToWallet(
   params: WithdrawShieldedBalanceParams
@@ -1204,15 +1222,46 @@ export async function withdrawShieldedBalanceToWallet(
     );
   }
 
-  if (
-    typeof params.amountBnb !== "number" ||
-    !Number.isFinite(params.amountBnb) ||
-    params.amountBnb <= 0
-  ) {
+  if (!params.keyring) {
     throw new Error(
-      "Withdrawal amount must be a positive tBNB balance greater than 0."
+      "A valid AnomaPay shielded keyring is required to sign a withdrawal."
     );
   }
+
+  const normalizedReceiptIds = Array.from(
+    new Set(
+      (Array.isArray(params.receiptIds) ? params.receiptIds : [])
+        .filter(
+          (id): id is string => typeof id === "string" && id.trim().length > 0
+        )
+        .map((id) => id.trim())
+    )
+  );
+
+  if (normalizedReceiptIds.length === 0) {
+    throw new Error(
+      "Select at least one unwithdrawn settlement receipt before cashing out."
+    );
+  }
+
+  const upgradedKeyring = await ensureKeyringAuthKeys(params.keyring);
+  const sourcePayAddress = upgradedKeyring.payAddress.trim();
+
+  if (!isValidPayAddress(sourcePayAddress)) {
+    throw new Error("Invalid AnomaPay shielded source PayAddress.");
+  }
+
+  const authTimestamp = Date.now();
+  const authMessage = buildWithdrawAuthMessage({
+    recipientWalletAddress: normalizedAddress,
+    sourcePayAddress,
+    receiptIds: normalizedReceiptIds,
+    authTimestamp,
+  });
+  const authSignatureBase64 = await signCanonicalPayload(
+    authMessage,
+    upgradedKeyring.authPrivateKeyJwk!
+  );
 
   let res: Response;
   try {
@@ -1221,10 +1270,10 @@ export async function withdrawShieldedBalanceToWallet(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         recipientWalletAddress: normalizedAddress,
-        amountBnb: params.amountBnb,
-        amountUsd: params.amountUsd,
-        sourcePayAddress: params.sourcePayAddress.trim(),
-        receiptIds: params.receiptIds,
+        sourcePayAddress,
+        receiptIds: normalizedReceiptIds,
+        authTimestamp,
+        authSignatureBase64,
       }),
     });
   } catch (err: unknown) {
@@ -1259,5 +1308,8 @@ export async function withdrawShieldedBalanceToWallet(
     );
   }
 
-  return data.withdrawal;
+  return {
+    ...data.withdrawal,
+    sourcePayAddress,
+  };
 }

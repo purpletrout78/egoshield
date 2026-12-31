@@ -137,30 +137,30 @@ Run the benchmark directly from the repository root (requires outbound internet 
 node scripts/nym-audit-benchmark.mjs
 ```
 
-### 5.3 Live Measured Results
+### 5.3 Live Measured Results (10-Probe Statistical Run + Raw JSON Artifact)
 
-**Measured Run Timestamp:** `2026-12-31T06:17:46Z` (CLI Mainnet Directory) & `2026-12-31T06:24:27Z` – `06:24:35Z` (Live Headless Chromium `@nymproject/sdk-full-fat` 3-Hop Sphinx Benchmark)
+**Raw Machine-Readable Evidence:** [`docs/benchmarks/nym-live-benchmark.json`](./benchmarks/nym-live-benchmark.json)  
+**Latest 10-Probe Run Timestamp:** `2026-12-31T16:48:59Z` – `16:49:24Z` (Live Headless Chromium `@nymproject/sdk-full-fat` on Nym Mainnet)
 
-| Flow | Transport & Endpoint | Mix Hops | Samples | Min (ms) | Median (ms) | Max (ms) | Verification / Outcome |
-| --- | --- | :---: | :---: | :---: | :---: | :---: | --- |
-| **Flow 1A — Local Direct API Baseline** | Direct HTTP `GET /api/tasks` (in-browser) | `0` | 3 | `4 ms` | **`4 ms`** | `21 ms` | `200 OK` (unmixed local control) |
-| **Flow 1B — External Direct HTTPS Baseline** | Direct HTTPS `GET validator.nymtech.net/api/v1/network/details` | `0` | 3 | `184 ms` | **`188 ms`** | `719 ms` | `200 OK` (unmixed WAN TLS control) |
-| **Flow 2A — Nym Mainnet Directory Discovery** | HTTPS `GET validator.nymtech.net/api/v1/nym-nodes/described` | `0` | 1 | `939 ms` | **`939 ms`** | `939 ms` | **876** described nodes / **627** active gateways (`v1.46.0`) |
-| **Flow 2B — Browser WASM Gateway Handshake** | `@nymproject/sdk-full-fat` → `wss://us2.oceanus-nym-vpn-exit.ch:9001/` | `1` (entry) | 1 | `4,829 ms` | **`4,829 ms`** | `4,829 ms` | Live Gateway ID `3hWtFJbVVPbZZ9iNZuSHPnShHG5AUiFpTPnvJmUibNp9` |
-| **Flow 3 — 3-Hop Sphinx Commitment Echo** | `egoshield_pov_commit` over 3-layer Sphinx mixnet (`3/3` decrypted echoes) | **`3`** | 3 | `501 ms` | **`528 ms`** | `2,270 ms` | **`3/3` `sphinxEchoVerified: true`** (`+340 ms` vs WAN HTTPS, `+524 ms` vs local API) |
+| Flow | Transport & Endpoint | Mix Hops | Samples (`n`) | Min | p50 (Median) | Mean | p95 / Max | Verification / Outcome |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
+| **Flow 1A — Local Direct API Baseline** | Direct HTTP `GET /api/tasks` (in-browser) | `0` | 12 | `3 ms` | **`4 ms`** | `8 ms` | `20 ms` | `200 OK` (unmixed local control) |
+| **Flow 1B — External Direct HTTPS Baseline** | Direct HTTPS `GET validator.nymtech.net/api/v1/network/details` | `0` | 5 | `185 ms` | **`186 ms`** | `291 ms` | `709 ms` | `200 OK` (unmixed WAN TLS control) |
+| **Flow 2A — Nym Mainnet Directory Discovery** | HTTPS `GET validator.nymtech.net/api/v1/nym-nodes/described` | `0` | 1 | `932 ms` | **`932 ms`** | `932 ms` | `932 ms` | **876** described nodes / **626** active gateways |
+| **Flow 2B — Browser WASM Gateway Handshake** | `@nymproject/sdk-full-fat` → `wss://nym-exit.tca-node1.nym-node.top:9001/` | `1` (entry) | 1 | `6,192 ms` | **`6,192 ms`** | `6,192 ms` | `6,192 ms` | Live Gateway ID `6T8bXGrdgu668VpRPvJdoqmF6pYPUs4SX686BEv5J9mH` |
+| **Flow 3 — 3-Hop Sphinx Commitment Echo** | `egoshield_pov_commit` over 3-layer Sphinx mixnet (`10/10` decrypted echoes) | **`3`** | **10** | `584 ms` | **`704 ms`** | `709 ms` | `873 ms` | **`10/10` `sphinxEchoVerified: true`** (`+518 ms` p50 vs WAN HTTPS) |
+
+#### All 10 Live 3-Hop Sphinx Probes (`docs/benchmarks/nym-live-benchmark.json`)
+`603 ms` · `676 ms` · `787 ms` · `683 ms` · `724 ms` · `651 ms` · `584 ms` · `765 ms` · `873 ms` · `743 ms` *(10/10 verified across distinct SHA-256 commitments; prior independent 3-probe run on gateway `3hWtFJbVVPbZZ9iNZuSHPnShHG5AUiFpTPnvJmUibNp9` recorded `501 ms / 2,270 ms / 528 ms`, demonstrating live Nym Poisson mixing variance across different mainnet gateways).*
 
 #### Live Browser Request-Level & Static Leak Audit Evidence (Same Run)
-- **Total Chromium Network Requests Audited:** `35` requests (`28` ResourceTiming entries + WebSockets)
+- **Total Chromium Network Requests Audited:** `44` requests (`37` ResourceTiming entries + WebSockets)
 - **Observed External Hosts (Complete List):**
   - `validator.nymtech.net` (Nym Mainnet validator directory)
-  - `us2.oceanus-nym-vpn-exit.ch:9001` (`wss://` live Nym Mainnet Gateway `3hWtFJbVVPbZZ9iNZuSHPnShHG5AUiFpTPnvJmUibNp9`)
+  - `nym-exit.tca-node1.nym-node.top:9001` (`wss://` live Nym Mainnet Gateway `6T8bXGrdgu668VpRPvJdoqmF6pYPUs4SX686BEv5J9mH`)
 - **Direct BSC RPC Bypass Leaks:** `0` (`directRpcBypassDetected: false`)
 - **Direct AI API Leaks (Gemini/OpenAI):** `0` (`directAiApiLeakDetected: false`)
 - **Third-Party Tracker / Google Fonts Leaks:** `0` (`trackerLeakDetected: false`, `34/34` source files clean)
 - **Server Zero-IP Header Invariant:** `11/11` API routes under `src/app/api/**/route.ts` verified to read **zero** IP headers (`x-forwarded-for`, `x-real-ip`, `cf-connecting-ip`, `request.ip`).
-- **Sample Live 3-Hop Sphinx Echo Probes Recorded:**
-  - Probe 1 (`0025bc52...8f714f`): `501 ms` · `hops: 3` · `sphinxEchoVerified: true`
-  - Probe 2 (`911575d9...618641`): `2,270 ms` · `hops: 3` · `sphinxEchoVerified: true` *(demonstrating real Nym per-hop Poisson mixing jitter)*
-  - Probe 3 (`24520681...339d77`): `528 ms` · `hops: 3` · `sphinxEchoVerified: true`
 
 > **Interpreting Sphinx Mixing Overhead:** Unlike a single-hop VPN or proxy, Nym mix nodes intentionally apply cryptographic Sphinx re-randomization and independent per-hop Poisson timing delays across 3 mix layers. Sub-second to low-single-second commitment confirmation latency represents a deliberate security trade-off that breaks packet-timing correlation for background POV submissions without impacting interactive recording responsiveness.

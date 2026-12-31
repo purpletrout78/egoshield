@@ -3,6 +3,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { get, put } from "@vercel/blob";
 import { keccak256, toBytes } from "viem";
+import {
+  hashPayAddress,
+  isValidEcP256PublicJwk,
+  stripPrivateJwkFields,
+} from "@/lib/auth-signature";
 import { EGOSHIELD_GENESIS_ONCHAIN_BOUNTIES } from "@/lib/egoshield-contract";
 import { DEFAULT_TASKS } from "@/lib/store";
 import type {
@@ -141,77 +146,84 @@ async function writeLocalAtomic(
   await fs.rename(tmpPath, filePath);
 }
 
-type BlobAccessMode = "private" | "public";
+export class PrivateBlobConfigurationError extends Error {
+  readonly statusCode = 503;
 
-let detectedBlobAccess: BlobAccessMode = "private";
+  constructor(message: string) {
+    super(message);
+    this.name = "PrivateBlobConfigurationError";
+  }
+}
 
-function isAccessMismatchError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+export class DuplicateWithdrawalReceiptError extends Error {
+  readonly duplicateReceiptIds: string[];
+
+  constructor(message: string, duplicateReceiptIds: string[] = []) {
+    super(message);
+    this.name = "DuplicateWithdrawalReceiptError";
+    this.duplicateReceiptIds = duplicateReceiptIds;
+  }
+}
+
+function isPrivateBlobAccessMismatchError(err: unknown): boolean {
+  const msg =
+    err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
-    msg.includes("private store") ||
     msg.includes("public store") ||
-    msg.includes("cannot use public access") ||
-    msg.includes("cannot use private access")
+    msg.includes("cannot use private access") ||
+    (msg.includes("store") && msg.includes("access") && msg.includes("public"))
   );
 }
 
-async function putBlobAdaptive(
+export async function putPrivateBlob(
   pathname: string,
   body: string | Buffer,
   contentType: string,
   cacheControlMaxAge?: number
 ): Promise<void> {
-  const order: BlobAccessMode[] =
-    detectedBlobAccess === "private" ? ["private", "public"] : ["public", "private"];
-
-  let lastErr: unknown;
-  for (const access of order) {
-    try {
-      await put(pathname, body, {
-        access,
-        addRandomSuffix: false,
-        allowOverwrite: true,
-        contentType,
-        ...(cacheControlMaxAge !== undefined ? { cacheControlMaxAge } : {}),
-      });
-      detectedBlobAccess = access;
-      return;
-    } catch (err: unknown) {
-      lastErr = err;
-      if (!isAccessMismatchError(err)) {
-        throw err;
-      }
+  try {
+    await put(pathname, body, {
+      access: "private",
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType,
+      ...(cacheControlMaxAge !== undefined ? { cacheControlMaxAge } : {}),
+    });
+  } catch (err: unknown) {
+    if (isPrivateBlobAccessMismatchError(err)) {
+      throw new PrivateBlobConfigurationError(
+        "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+      );
     }
+    throw err;
   }
-  throw lastErr;
 }
 
-async function getBlobResponseAdaptive(
+export async function getPrivateBlobResponse(
   pathname: string
 ): Promise<Response | null> {
-  const order: BlobAccessMode[] =
-    detectedBlobAccess === "private" ? ["private", "public"] : ["public", "private"];
-
-  for (const access of order) {
-    try {
-      const result = await get(pathname, { access, useCache: false });
-      detectedBlobAccess = access;
-      if (!result || result.statusCode !== 200 || !result.stream) {
-        return null;
-      }
-      return new Response(result.stream);
-    } catch (err: unknown) {
-      if (isAccessMismatchError(err)) {
-        continue;
-      }
-      const msg = err instanceof Error ? err.message.toLowerCase() : "";
-      if (msg.includes("not found") || msg.includes("404") || msg.includes("does not exist")) {
-        return null;
-      }
+  try {
+    const result = await get(pathname, { access: "private", useCache: false });
+    if (!result || result.statusCode !== 200 || !result.stream) {
       return null;
     }
+    return new Response(result.stream);
+  } catch (err: unknown) {
+    if (isPrivateBlobAccessMismatchError(err)) {
+      throw new PrivateBlobConfigurationError(
+        "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+      );
+    }
+    const msg = err instanceof Error ? err.message.toLowerCase() : "";
+    if (
+      msg.includes("not found") ||
+      msg.includes("404") ||
+      msg.includes("does not exist")
+    ) {
+      return null;
+    }
+    return null;
   }
-  return null;
 }
 
 async function readJsonState<T>(
@@ -219,7 +231,7 @@ async function readJsonState<T>(
   localFilePath: string
 ): Promise<T | null> {
   if (getStorageMode() === "vercel_blob") {
-    const response = await getBlobResponseAdaptive(blobPathname);
+    const response = await getPrivateBlobResponse(blobPathname);
     if (!response) {
       return null;
     }
@@ -249,7 +261,7 @@ async function writeJsonState<T>(
   const jsonString = JSON.stringify(data, null, 2);
 
   if (getStorageMode() === "vercel_blob") {
-    await putBlobAdaptive(blobPathname, jsonString, "application/json", 60);
+    await putPrivateBlob(blobPathname, jsonString, "application/json", 60);
     return;
   }
 
@@ -395,6 +407,75 @@ export async function addServerReceipt(
   return updated;
 }
 
+let withdrawalWriteQueue: Promise<void> = Promise.resolve();
+
+async function withWithdrawalLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = withdrawalWriteQueue;
+  let release!: () => void;
+  withdrawalWriteQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+async function sanitizeWithdrawalForPersistence(
+  record: WithdrawalRecord
+): Promise<WithdrawalRecord> {
+  const { sourcePayAddress, ...rest } = record;
+  const sourcePayAddressHash =
+    typeof rest.sourcePayAddressHash === "string" &&
+    rest.sourcePayAddressHash.trim().length > 0
+      ? rest.sourcePayAddressHash.trim()
+      : typeof sourcePayAddress === "string" && sourcePayAddress.trim().length > 0
+        ? await hashPayAddress(sourcePayAddress)
+        : "";
+  return {
+    ...rest,
+    sourcePayAddressHash,
+  };
+}
+
+export async function findAuthPublicKeyForPayAddress(
+  payAddress: string
+): Promise<JsonWebKey | null> {
+  const normalized = typeof payAddress === "string" ? payAddress.trim() : "";
+  if (!normalized) {
+    return null;
+  }
+
+  const [submissions, receipts] = await Promise.all([
+    readServerSubmissions(),
+    readServerReceipts(),
+  ]);
+
+  for (const sub of submissions) {
+    if (
+      typeof sub.contributorPayAddress === "string" &&
+      sub.contributorPayAddress.trim() === normalized &&
+      isValidEcP256PublicJwk(sub.contributorAuthPublicKeyJwk)
+    ) {
+      return stripPrivateJwkFields(sub.contributorAuthPublicKeyJwk);
+    }
+  }
+
+  for (const receipt of receipts) {
+    if (
+      typeof receipt.recipientPayAddress === "string" &&
+      receipt.recipientPayAddress.trim() === normalized &&
+      isValidEcP256PublicJwk(receipt.contributorAuthPublicKeyJwk)
+    ) {
+      return stripPrivateJwkFields(receipt.contributorAuthPublicKeyJwk);
+    }
+  }
+
+  return null;
+}
+
 export async function readServerWithdrawals(): Promise<WithdrawalRecord[]> {
   const stored = await readJsonState<WithdrawalRecord[]>(
     BLOB_WITHDRAWALS_PATH,
@@ -403,22 +484,129 @@ export async function readServerWithdrawals(): Promise<WithdrawalRecord[]> {
   if (!Array.isArray(stored)) {
     return [];
   }
-  return [...stored].sort(
+  const sanitized = await Promise.all(
+    stored.map((item) => sanitizeWithdrawalForPersistence(item))
+  );
+  return sanitized.sort(
     (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
   );
+}
+
+export async function getWithdrawnReceiptIdSet(): Promise<Set<string>> {
+  const withdrawals = await readServerWithdrawals();
+  const ids = new Set<string>();
+  for (const w of withdrawals) {
+    if (Array.isArray(w.receiptIds)) {
+      for (const id of w.receiptIds) {
+        if (typeof id === "string" && id.trim().length > 0) {
+          ids.add(id.trim());
+        }
+      }
+    }
+  }
+  return ids;
+}
+
+export async function getRecentWithdrawalsStats(
+  windowMs: number,
+  sourcePayAddressHash?: string
+): Promise<{ globalBnb: number; accountCount: number; accountBnb: number }> {
+  const withdrawals = await readServerWithdrawals();
+  const now = Date.now();
+  const targetHash =
+    typeof sourcePayAddressHash === "string"
+      ? sourcePayAddressHash.trim()
+      : "";
+
+  let globalBnb = 0;
+  let accountCount = 0;
+  let accountBnb = 0;
+
+  for (const w of withdrawals) {
+    const ts = Date.parse(w.withdrawnAt);
+    if (!Number.isFinite(ts) || now - ts > windowMs) {
+      continue;
+    }
+    const amount =
+      typeof w.amountBnb === "number" && Number.isFinite(w.amountBnb)
+        ? w.amountBnb
+        : 0;
+    globalBnb += amount;
+
+    if (targetHash && w.sourcePayAddressHash === targetHash) {
+      accountCount += 1;
+      accountBnb += amount;
+    }
+  }
+
+  return {
+    globalBnb: Number(globalBnb.toFixed(8)),
+    accountCount,
+    accountBnb: Number(accountBnb.toFixed(8)),
+  };
+}
+
+export async function recordServerWithdrawalAtomic(
+  record: WithdrawalRecord
+): Promise<WithdrawalRecord[]> {
+  return withWithdrawalLock(async () => {
+    const existing = await readServerWithdrawals();
+    const spentIds = new Set<string>();
+    for (const w of existing) {
+      if (Array.isArray(w.receiptIds)) {
+        for (const id of w.receiptIds) {
+          if (typeof id === "string" && id.trim().length > 0) {
+            spentIds.add(id.trim());
+          }
+        }
+      }
+    }
+
+    const requestedIds = Array.isArray(record.receiptIds)
+      ? record.receiptIds
+          .filter(
+            (id): id is string => typeof id === "string" && id.trim().length > 0
+          )
+          .map((id) => id.trim())
+      : [];
+
+    const duplicates = requestedIds.filter((id) => spentIds.has(id));
+    if (duplicates.length > 0) {
+      throw new DuplicateWithdrawalReceiptError(
+        `One or more settlement receipts have already been withdrawn: ${duplicates.join(", ")}`,
+        duplicates
+      );
+    }
+
+    const sanitized = await sanitizeWithdrawalForPersistence({
+      ...record,
+      receiptIds: Array.from(new Set(requestedIds)),
+    });
+
+    const deduped = existing.filter((item) => item.id !== sanitized.id);
+    const updated = [sanitized, ...deduped].sort(
+      (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
+    );
+
+    await writeJsonState(BLOB_WITHDRAWALS_PATH, LOCAL_WITHDRAWALS_FILE, updated);
+    return updated;
+  });
 }
 
 export async function addServerWithdrawal(
   record: WithdrawalRecord
 ): Promise<WithdrawalRecord[]> {
-  const existing = await readServerWithdrawals();
-  const deduped = existing.filter((item) => item.id !== record.id);
-  const updated = [record, ...deduped].sort(
-    (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
-  );
+  return withWithdrawalLock(async () => {
+    const sanitized = await sanitizeWithdrawalForPersistence(record);
+    const existing = await readServerWithdrawals();
+    const deduped = existing.filter((item) => item.id !== sanitized.id);
+    const updated = [sanitized, ...deduped].sort(
+      (a, b) => Date.parse(b.withdrawnAt) - Date.parse(a.withdrawnAt)
+    );
 
-  await writeJsonState(BLOB_WITHDRAWALS_PATH, LOCAL_WITHDRAWALS_FILE, updated);
-  return updated;
+    await writeJsonState(BLOB_WITHDRAWALS_PATH, LOCAL_WITHDRAWALS_FILE, updated);
+    return updated;
+  });
 }
 
 export async function saveServerClip(
@@ -435,7 +623,7 @@ export async function saveServerClip(
 
   if (storageMode === "vercel_blob") {
     const pathname = `${BLOB_CLIPS_PREFIX}/${safeId}.enc`;
-    await putBlobAdaptive(pathname, buffer, "application/octet-stream");
+    await putPrivateBlob(pathname, buffer, "application/octet-stream");
     // Serve private encrypted clips via authenticated server proxy `/api/clips/${safeId}`
     return {
       url: `/api/clips/${safeId}`,
@@ -478,7 +666,7 @@ export async function readServerClip(
 
   if (getStorageMode() === "vercel_blob") {
     const pathname = `${BLOB_CLIPS_PREFIX}/${safeId}.enc`;
-    const response = await getBlobResponseAdaptive(pathname);
+    const response = await getPrivateBlobResponse(pathname);
     if (!response) {
       return null;
     }

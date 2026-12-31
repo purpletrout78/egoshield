@@ -41,6 +41,7 @@ import {
 } from "@/lib/egoshield-contract";
 import {
   BNB_USD_RATE,
+  addReceipt,
   addWithdrawalLocal,
   fetchOnChainPoolStats,
   fetchReceiptsFromBackend,
@@ -52,17 +53,16 @@ import {
   loadWithdrawals,
   markSubmissionsSettled,
   saveKeyring,
-  saveReceiptToBackend,
-  syncSettledSubmissionsToBackend,
 } from "@/lib/store";
 import {
   BSC_TESTNET_CONFIG,
-  executeShieldedSettlement,
+  ensureKeyringAuthKeys,
   exportEncryptedKeyringBackup,
   fetchRelayerStatus,
   generateShieldedKeyring,
   isValidPayAddress,
   restoreEncryptedKeyringBackup,
+  settleSubmissionsPrivately,
   withdrawShieldedBalanceToWallet,
   type RelayerStatus,
 } from "@/lib/privacy-wallet";
@@ -136,6 +136,17 @@ function mergeSubmissions(
   );
 }
 
+function isRedactedPayAddress(address: unknown): boolean {
+  if (typeof address !== "string") return true;
+  const trimmed = address.trim();
+  if (!trimmed) return true;
+  return (
+    trimmed.includes("...") ||
+    trimmed.includes("…") ||
+    trimmed.toLowerCase().includes("redacted")
+  );
+}
+
 function mergeReceipts(
   localReceipts: SettlementReceipt[],
   remoteReceipts: SettlementReceipt[]
@@ -145,7 +156,16 @@ function mergeReceipts(
     byId.set(receipt.id, receipt);
   }
   for (const receipt of remoteReceipts) {
-    byId.set(receipt.id, receipt);
+    const existing = byId.get(receipt.id);
+    byId.set(receipt.id, {
+      ...existing,
+      ...receipt,
+      recipientPayAddress: !isRedactedPayAddress(receipt.recipientPayAddress)
+        ? receipt.recipientPayAddress
+        : existing && !isRedactedPayAddress(existing.recipientPayAddress)
+          ? existing.recipientPayAddress
+          : receipt.recipientPayAddress,
+    });
   }
   return Array.from(byId.values()).sort(
     (a, b) => new Date(b.settledAt).getTime() - new Date(a.settledAt).getTime()
@@ -211,47 +231,64 @@ export default function PayoutsPage() {
   const [settleError, setSettleError] = useState<string | null>(null);
   const [settleSuccessId, setSettleSuccessId] = useState<string | null>(null);
 
-  const refreshLiveOnChainAndReceipts = useCallback(async () => {
-    setRefreshingPool(true);
-    try {
-      const [statsRes, receiptsRes, withdrawalsRes] = await Promise.allSettled([
-        fetchOnChainPoolStats(),
-        fetchReceiptsFromBackend(),
-        fetchWithdrawalsFromBackend(),
-      ]);
+  const refreshLiveOnChainAndReceipts = useCallback(
+    async (activeKeyring?: ShieldedKeyring | null) => {
+      const effectiveKeyring = activeKeyring ?? keyring;
+      setRefreshingPool(true);
+      try {
+        const [statsRes, receiptsRes, withdrawalsRes] =
+          await Promise.allSettled([
+            fetchOnChainPoolStats(),
+            fetchReceiptsFromBackend(effectiveKeyring),
+            fetchWithdrawalsFromBackend(effectiveKeyring),
+          ]);
 
-      if (statsRes.status === "fulfilled") {
-        setPoolStats(statsRes.value);
+        if (statsRes.status === "fulfilled") {
+          setPoolStats(statsRes.value);
+        }
+        if (receiptsRes.status === "fulfilled") {
+          setReceipts((prev) =>
+            mergeReceipts(prev, receiptsRes.value.receipts)
+          );
+        }
+        if (withdrawalsRes.status === "fulfilled") {
+          setWithdrawals((prev) =>
+            mergeWithdrawals(prev, withdrawalsRes.value.withdrawals)
+          );
+        }
+      } finally {
+        setRefreshingPool(false);
       }
-      if (receiptsRes.status === "fulfilled") {
-        setReceipts((prev) => mergeReceipts(prev, receiptsRes.value.receipts));
-      }
-      if (withdrawalsRes.status === "fulfilled") {
-        setWithdrawals((prev) =>
-          mergeWithdrawals(prev, withdrawalsRes.value.withdrawals)
-        );
-      }
-    } finally {
-      setRefreshingPool(false);
-    }
-  }, []);
+    },
+    [keyring]
+  );
 
   useEffect(() => {
-    const existingKeyring = loadKeyring();
-    if (existingKeyring) {
-      setKeyring(existingKeyring);
-    } else {
-      void (async () => {
-        setGeneratingKeyring(true);
-        try {
-          const fresh = await generateShieldedKeyring();
-          saveKeyring(fresh);
-          setKeyring(fresh);
-        } finally {
+    let cancelled = false;
+    void (async () => {
+      setGeneratingKeyring(true);
+      try {
+        const existingKeyring = loadKeyring();
+        const baseKeyring = existingKeyring ?? (await generateShieldedKeyring());
+        const upgraded = await ensureKeyringAuthKeys(baseKeyring);
+        saveKeyring(upgraded);
+        if (!cancelled) {
+          setKeyring(upgraded);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setBackupError(
+            err instanceof Error
+              ? err.message
+              : "Failed to initialize AnomaPay shielded keyring."
+          );
+        }
+      } finally {
+        if (!cancelled) {
           setGeneratingKeyring(false);
         }
-      })();
-    }
+      }
+    })();
 
     setSubmissions(loadSubmissions());
     setReceipts(loadReceipts());
@@ -265,17 +302,31 @@ export default function PayoutsPage() {
         // Keep local cache when backend is unreachable
       });
 
-    void refreshLiveOnChainAndReceipts();
-
     void fetchRelayerStatus().then((status) => {
       setRelayerStatus(status);
     });
-  }, [refreshLiveOnChainAndReceipts]);
 
-  // Pending Clips Math
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!keyring) return;
+    void refreshLiveOnChainAndReceipts(keyring);
+  }, [keyring, refreshLiveOnChainAndReceipts]);
+
+  // Pending Clips Math (scoped to this contributor's PayAddress)
   const pendingSubmissions = useMemo(
-    () => submissions.filter((s) => s.status === "pending_payout"),
-    [submissions]
+    () =>
+      submissions.filter(
+        (s) =>
+          s.status === "pending_payout" &&
+          (!keyring ||
+            !s.contributorPayAddress ||
+            s.contributorPayAddress === keyring.payAddress)
+      ),
+    [submissions, keyring]
   );
 
   const totalPendingUsd = useMemo(
@@ -292,15 +343,23 @@ export default function PayoutsPage() {
     [pendingSubmissions]
   );
 
+  const ownedReceipts = useMemo(
+    () =>
+      keyring
+        ? receipts.filter((r) => r.recipientPayAddress === keyring.payAddress)
+        : receipts,
+    [receipts, keyring]
+  );
+
   // Real Shielded Balance Math (Settled Receipts − Real Withdrawals)
   const totalSettledUsd = useMemo(
-    () => receipts.reduce((sum, r) => sum + r.totalAmountUsd, 0),
-    [receipts]
+    () => ownedReceipts.reduce((sum, r) => sum + r.totalAmountUsd, 0),
+    [ownedReceipts]
   );
 
   const totalSettledBnb = useMemo(
-    () => receipts.reduce((sum, r) => sum + r.totalAmountBnb, 0),
-    [receipts]
+    () => ownedReceipts.reduce((sum, r) => sum + r.totalAmountBnb, 0),
+    [ownedReceipts]
   );
 
   const totalWithdrawnUsd = useMemo(
@@ -343,11 +402,10 @@ export default function PayoutsPage() {
         spentReceiptIds.add(id);
       }
     }
-    const fresh = receipts
+    return ownedReceipts
       .map((r) => r.id)
       .filter((id) => !spentReceiptIds.has(id));
-    return fresh.length > 0 ? fresh : receipts.map((r) => r.id);
-  }, [receipts, withdrawals]);
+  }, [ownedReceipts, withdrawals]);
 
   const onChainNullifierSet = useMemo(() => {
     const set = new Set<string>();
@@ -367,6 +425,7 @@ export default function PayoutsPage() {
   const isCashOutAddressValid = EVM_ADDRESS_REGEX.test(cashOutAddress.trim());
   const canSendCashOut =
     availableShieldedBnb > 0.0000001 &&
+    unwithdrawnReceiptIds.length > 0 &&
     isCashOutAddressValid &&
     Boolean(keyring) &&
     !cashingOut;
@@ -376,9 +435,17 @@ export default function PayoutsPage() {
     setBackupError(null);
     setBackupNotice(null);
     try {
-      const fresh = await generateShieldedKeyring();
+      const fresh = await ensureKeyringAuthKeys(
+        await generateShieldedKeyring()
+      );
       saveKeyring(fresh);
       setKeyring(fresh);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error
+          ? err.message
+          : "Failed to generate AnomaPay shielded keyring."
+      );
     } finally {
       setGeneratingKeyring(false);
     }
@@ -479,9 +546,8 @@ export default function PayoutsPage() {
 
     setRestoringBackup(true);
     try {
-      const restored = await restoreEncryptedKeyringBackup(
-        restoreFileJson,
-        restorePassphrase
+      const restored = await ensureKeyringAuthKeys(
+        await restoreEncryptedKeyringBackup(restoreFileJson, restorePassphrase)
       );
       saveKeyring(restored);
       setKeyring(restored);
@@ -521,32 +587,31 @@ export default function PayoutsPage() {
     setSettleSuccessId(null);
     setSettling(true);
     try {
-      const receipt = await executeShieldedSettlement({
+      const activeKeyring = await ensureKeyringAuthKeys(keyring);
+      if (activeKeyring !== keyring) {
+        saveKeyring(activeKeyring);
+        setKeyring(activeKeyring);
+      }
+
+      const receipt = await settleSubmissionsPrivately({
         submissions: pendingSubmissions,
-        recipientPayAddress: keyring.payAddress,
+        keyring: activeKeyring,
         protocol: DEFAULT_PRIVACY_PROTOCOL,
       });
 
-      const settledIds = pendingSubmissions.map((s) => s.id);
+      const settledIds =
+        receipt.submissionIds.length > 0
+          ? receipt.submissionIds
+          : pendingSubmissions.map((s) => s.id);
       const updatedSubs = markSubmissionsSettled(settledIds, receipt);
       setSubmissions(updatedSubs);
       setSettleSuccessId(receipt.id);
 
-      const savedReceipts = await saveReceiptToBackend(receipt);
-      setReceipts((prev) => mergeReceipts(prev, savedReceipts));
-
-      try {
-        const syncedSubs = await syncSettledSubmissionsToBackend(
-          settledIds,
-          receipt
-        );
-        setSubmissions((prev) => mergeSubmissions(prev, syncedSubs));
-      } catch {
-        // Local settlement state already persisted
-      }
+      const updatedReceipts = addReceipt(receipt);
+      setReceipts((prev) => mergeReceipts(prev, updatedReceipts));
 
       // Immediately refresh live EgoShieldPool counters & nullifier state
-      void refreshLiveOnChainAndReceipts();
+      void refreshLiveOnChainAndReceipts(activeKeyring);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Shielded settlement failed.";
@@ -564,7 +629,7 @@ export default function PayoutsPage() {
       setCashOutError("Shielded PayAddress is still initializing.");
       return;
     }
-    if (availableShieldedBnb <= 0.0000001) {
+    if (availableShieldedBnb <= 0.0000001 || unwithdrawnReceiptIds.length === 0) {
       setCashOutError(
         "No available Shielded Balance yet. Claim verified clips first."
       );
@@ -579,11 +644,15 @@ export default function PayoutsPage() {
 
     setCashingOut(true);
     try {
+      const activeKeyring = await ensureKeyringAuthKeys(keyring);
+      if (activeKeyring !== keyring) {
+        saveKeyring(activeKeyring);
+        setKeyring(activeKeyring);
+      }
+
       const record = await withdrawShieldedBalanceToWallet({
         recipientWalletAddress: recipient,
-        amountBnb: cashOutAmountBnb,
-        amountUsd: cashOutAmountUsd,
-        sourcePayAddress: keyring.payAddress,
+        keyring: activeKeyring,
         receiptIds: unwithdrawnReceiptIds,
       });
 
@@ -595,7 +664,7 @@ export default function PayoutsPage() {
 
       // Sync latest backend withdrawal & relayer status
       void fetchRelayerStatus().then(setRelayerStatus);
-      void refreshLiveOnChainAndReceipts();
+      void refreshLiveOnChainAndReceipts(activeKeyring);
     } catch (err) {
       setCashOutError(
         err instanceof Error

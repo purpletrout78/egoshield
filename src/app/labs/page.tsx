@@ -27,6 +27,11 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import {
+  buildLabApproveAuthMessage,
+  DEMO_LAB_AUTH_PRIVATE_JWK,
+  signCanonicalPayload,
+} from "@/lib/auth-signature";
 import { decryptVideoBlob } from "@/lib/crypto";
 import { unwrapAesKeyWithLabPrivateKey } from "@/lib/lab-keys";
 import {
@@ -619,10 +624,24 @@ export default function LabsPage() {
     setApproveError(null);
 
     try {
+      const authTimestamp = Date.now();
+      const authMessage = buildLabApproveAuthMessage({
+        submissionId: sub.id,
+        authTimestamp,
+      });
+      const labSignatureBase64 = await signCanonicalPayload(
+        authMessage,
+        DEMO_LAB_AUTH_PRIVATE_JWK
+      );
+
       const response = await fetch("/api/labs/approve-clip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ submissionId: sub.id }),
+        body: JSON.stringify({
+          submissionId: sub.id,
+          authTimestamp,
+          labSignatureBase64,
+        }),
       });
 
       let payload: ApproveClipResponse = {};

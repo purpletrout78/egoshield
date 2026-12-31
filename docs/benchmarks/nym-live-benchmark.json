@@ -1,0 +1,280 @@
+{
+  "schema": "egoshield.nym-live-benchmark.v2",
+  "startedAt": "2026-12-31T16:48:59.184Z",
+  "completedAt": "2026-12-31T16:49:24.951Z",
+  "network": "Nym Mainnet",
+  "flow1ADirectLocalApi": {
+    "endpoint": "/api/tasks",
+    "hops": 0,
+    "stats": {
+      "count": 12,
+      "minMs": 3,
+      "p50Ms": 4,
+      "p95Ms": 20,
+      "meanMs": 8,
+      "maxMs": 20
+    },
+    "probes": [
+      {
+        "round": 1,
+        "probeIndex": 1,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 20
+      },
+      {
+        "round": 1,
+        "probeIndex": 2,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 4
+      },
+      {
+        "round": 1,
+        "probeIndex": 3,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 3
+      },
+      {
+        "round": 2,
+        "probeIndex": 1,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 15
+      },
+      {
+        "round": 2,
+        "probeIndex": 2,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 4
+      },
+      {
+        "round": 2,
+        "probeIndex": 3,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 4
+      },
+      {
+        "round": 3,
+        "probeIndex": 1,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 16
+      },
+      {
+        "round": 3,
+        "probeIndex": 2,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 3
+      },
+      {
+        "round": 3,
+        "probeIndex": 3,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 3
+      },
+      {
+        "round": 4,
+        "probeIndex": 1,
+        "ok": true,
+        "httpStatus": 200,
+        "latencyMs": 16
+      }
+    ]
+  },
+  "flow1BDirectExternalHttps": {
+    "endpoint": "https://validator.nymtech.net/api/v1/network/details",
+    "hops": 0,
+    "stats": {
+      "count": 5,
+      "minMs": 185,
+      "p50Ms": 186,
+      "p95Ms": 709,
+      "meanMs": 291,
+      "maxMs": 709
+    },
+    "probes": [
+      {
+        "probeIndex": 1,
+        "status": 200,
+        "latencyMs": 709
+      },
+      {
+        "probeIndex": 2,
+        "status": 200,
+        "latencyMs": 188
+      },
+      {
+        "probeIndex": 3,
+        "status": 200,
+        "latencyMs": 185
+      },
+      {
+        "probeIndex": 4,
+        "status": 200,
+        "latencyMs": 185
+      },
+      {
+        "probeIndex": 5,
+        "status": 200,
+        "latencyMs": 186
+      }
+    ]
+  },
+  "flow2ANymMainnetDirectory": {
+    "endpoint": "https://validator.nymtech.net/api/v1/nym-nodes/described",
+    "latencyMs": 932,
+    "totalDescribedNodes": 876,
+    "activeGateways": 626
+  },
+  "flow2BBrowserWasmHandshake": {
+    "validatorApiUrl": "https://validator.nymtech.net/api",
+    "status": "live",
+    "handshakeMs": 6192,
+    "gatewayId": "6T8bXGrdgu668VpRPvJdoqmF6pYPUs4SX686BEv5J9mH",
+    "selfAddress": "9gTmeHvcrGRt5jt3j9W9MBhkwByty3VTsYheVGs5oxdE.Eh1dJRjCkm92ur8UKwXm5BHLgpUo9JnGNQof7QVEaFpj@6T8bXGrdgu668VpRPvJdoqmF6pYPUs4SX686BEv5J9mH",
+    "isLiveMixnet": true,
+    "reusedExistingSession": false
+  },
+  "flow3NymSphinxThreeHop": {
+    "hops": 3,
+    "sampleSize": 10,
+    "verifiedCount": 10,
+    "stats": {
+      "count": 10,
+      "minMs": 584,
+      "p50Ms": 704,
+      "p95Ms": 873,
+      "meanMs": 709,
+      "maxMs": 873
+    },
+    "probes": [
+      {
+        "probeIndex": 1,
+        "round": 1,
+        "commitment": "ad976ebccee7927e0dd4a00740b0dbca0710e2ff393405750ba18fbc3477bd75",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 603,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 2,
+        "round": 1,
+        "commitment": "76c33fab91909e853961d6128d85a664da30a6eb8b23a0d827513fd1fd0a02be",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 676,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 3,
+        "round": 1,
+        "commitment": "e0036b010db01be3fb72068d32309f717e784a0ffcce95522a6ecdad5159e6f9",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 787,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 1,
+        "round": 2,
+        "commitment": "97987362ed2b52967fb0a4744d4b72079a1567ea2b49e074af3b35217152bc4a",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 683,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 2,
+        "round": 2,
+        "commitment": "264a5eaaa11b0b48c2559dd9fa1c29b54fb76fb26874323741891a97819cc5c4",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 724,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 3,
+        "round": 2,
+        "commitment": "eb0201c809f7e0134c9f1b7af54873d3351c7f3419bfc9e9d3c647c66913e7e2",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 651,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 1,
+        "round": 3,
+        "commitment": "cd4cd9bf196793282a74565bd7bbce87d04a9363b7569fd0502fbbebae926a70",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 584,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 2,
+        "round": 3,
+        "commitment": "a04ba01af26db1a3668353e187f7dba18508726f7162986abd978b7d4c932b98",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 765,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 3,
+        "round": 3,
+        "commitment": "bb858301d04c4d0b037eef72a788952eadddf041d8d5af5db3f3dd0cf78d891b",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 873,
+        "isLiveMixnet": true
+      },
+      {
+        "probeIndex": 1,
+        "round": 4,
+        "commitment": "b694808dc02dca399b37bd8431d72bd50725f5bc689862488b686a7f90298b56",
+        "packetSent": true,
+        "sphinxEchoVerified": true,
+        "hops": 3,
+        "latencyMs": 743,
+        "isLiveMixnet": true
+      }
+    ]
+  },
+  "browserRequestAudit": {
+    "totalObservedRequests": 44,
+    "observedWebSockets": [
+      "wss://nym-exit.tca-node1.nym-node.top:9001/"
+    ],
+    "observedExternalHosts": [
+      "validator.nymtech.net",
+      "nym-exit.tca-node1.nym-node.top:9001"
+    ],
+    "inPageLeakAudit": {
+      "clean": true,
+      "totalEntries": 37,
+      "sameOriginCount": 37,
+      "nymInfraCount": 0,
+      "leaks": [],
+      "directRpcBypassDetected": false,
+      "directAiApiLeakDetected": false,
+      "trackerLeakDetected": false,
+      "auditedAt": "2026-12-31T16:49:24.945Z"
+    }
+  }
+}

@@ -85,6 +85,7 @@ export interface SubmissionRecord {
   status: "pending_payout" | "settled_privately";
   settlementReceiptId?: string;
   contributorPayAddress?: string;
+  contributorAuthPublicKeyJwk?: JsonWebKey;
   labApprovedAt?: string;
   nymRouting?: NymRoutingProof;
 }
@@ -95,6 +96,8 @@ export interface ShieldedKeyring {
   nullifierKeyHex: string;
   discoveryKeyHex: string;
   encryptionKeyHex: string;
+  authPublicKeyJwk?: JsonWebKey; // Device ECDSA P-256 public key bound to payAddress
+  authPrivateKeyJwk?: JsonWebKey; // Device ECDSA P-256 private key kept strictly client-side
   sdkKeyringJson?: string; // Serialized @anomaorg/anoma-app-sdk UserKeyringJson for backup/restore
   sdkBacked?: boolean;
   createdAt: string;
@@ -128,6 +131,7 @@ export interface SettlementReceipt {
   poolCommitment: string;
   contentRoot?: string;
   recipientPayAddress: string;
+  contributorAuthPublicKeyJwk?: JsonWebKey;
   submissionIds: string[];
   totalAmountUsd: number;
   totalAmountBnb: number;
@@ -139,7 +143,8 @@ export interface WithdrawalRecord {
   id: string;
   withdrawnAt: string;
   recipientWalletAddress: string;
-  sourcePayAddress: string;
+  sourcePayAddress?: string; // Never persisted or returned publicly; kept only in local contributor view
+  sourcePayAddressHash: string; // SHA-256(sourcePayAddress) stored server-side for privacy-preserving scoping
   amountUsd: number;
   amountBnb: number;
   txHash: string;
