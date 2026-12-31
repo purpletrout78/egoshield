@@ -42,7 +42,7 @@ Live network metrics on `/`, bounty escrow links on `/tasks` & `/labs`, and null
 4. **AnomaPay SDK, Encrypted Keyring Backup/Restore & 135-Byte CRC32 Verifier (`@anomaorg/anoma-app-sdk`)**
    - Generates a real 4-key shielded keyring (Authority, Nullifier, Discovery, Encryption keys) and **135-byte CRC32-checksummed AnomaPay `PayAddress`**.
    - Supports **client-side Encrypted Keyring Export & Restore** (`egoshield-anomapay-keyring-backup.json`) protected with **PBKDF2-SHA256 + AES-256-GCM** so contributors can safely back up and restore their exact AnomaPay `PayAddress` and 4 keys across devices.
-   - Settles pending earnings onto `EgoShieldPool` on **BNB Smart Chain Testnet (Chain ID `97`)** via the **Gasless Shielded Relayer** (works on any phone with zero wallet extensions), **EIP-6963 injected wallets** (MetaMask, Rabby, etc.), or **mobile deep links** (MetaMask / Trust Wallet).
+   - **100% Walletless AnomaPay UX (No MetaMask Required):** Contributors earn privately into their local AnomaPay Shielded Balance (`EgoShieldPool.settleShieldedBatch` on **BNB Smart Chain Testnet, Chain ID `97`**) via the **Gasless Shielded Relayer**, and unshield/cash out real tBNB straight to any pasted `0x...` exchange (Binance, OKX, Coinbase) or personal BNB wallet address via `/api/relayer-withdraw`.
    - Includes an interactive **AnomaPay 135-Byte CRC32 & Selective Disclosure Audit Verifier** (`AnomaVerifier`) that decodes all 4 embedded keys, recomputes canonical SHA-256 receipt digests, detects 1-character or `$0.01` tampering, and queries live `isNullifierUsed` status directly on `EgoShieldPool`.
 
 5. **Vercel Blob Encrypted `.enc` Storage & Isolated Lab Console (`/labs`)**

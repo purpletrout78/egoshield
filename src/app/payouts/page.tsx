@@ -10,7 +10,6 @@ import {
 } from "react";
 import Link from "next/link";
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowRight,
   ArrowUpRight,
@@ -28,15 +27,12 @@ import {
   KeyRound,
   Loader2,
   Lock,
-  LogOut,
   RefreshCw,
   Send,
   ShieldCheck,
   SlidersHorizontal,
-  Smartphone,
   Sparkles,
   Upload,
-  Wallet,
   Zap,
 } from "lucide-react";
 import {
@@ -61,23 +57,13 @@ import {
 } from "@/lib/store";
 import {
   BSC_TESTNET_CONFIG,
-  connectBscTestnetWallet,
-  disconnectActiveWallet,
-  discoverInjectedWallets,
   executeShieldedSettlement,
   exportEncryptedKeyringBackup,
   fetchRelayerStatus,
   generateShieldedKeyring,
-  getActiveWalletProvider,
-  getMobileWalletDeepLinks,
-  isMobileBrowser,
   isValidPayAddress,
-  readWalletBalance,
   restoreEncryptedKeyringBackup,
-  switchToBscTestnet,
   withdrawShieldedBalanceToWallet,
-  type ConnectedBscWallet,
-  type DiscoveredWallet,
   type RelayerStatus,
 } from "@/lib/privacy-wallet";
 import type {
@@ -110,14 +96,8 @@ function normalizeBytes32(value: string): string {
 }
 
 function receiptModeLabel(receipt: SettlementReceipt): string {
-  if (receipt.settlementMode === "relayer") {
-    return "Live BSC Testnet (Gasless Relayer)";
-  }
-  if (receipt.settlementMode === "wallet") {
-    return "Live BSC Testnet (Self-Custody Wallet)";
-  }
-  if (receipt.isLiveTestnetTx) {
-    return "Live BSC Testnet Tx";
+  if (receipt.settlementMode === "relayer" || receipt.isLiveTestnetTx) {
+    return "Live BSC Testnet (AnomaPay Gasless)";
   }
   return "Unconfirmed Settlement";
 }
@@ -217,29 +197,11 @@ export default function PayoutsPage() {
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [isMobile, setIsMobile] = useState<boolean>(false);
-  const [deepLinks, setDeepLinks] = useState<{
-    metamask: string;
-    trust: string;
-  } | null>(null);
   const [relayerStatus, setRelayerStatus] = useState<RelayerStatus | null>(
     null
   );
   const [poolStats, setPoolStats] = useState<OnChainPoolStats | null>(null);
   const [refreshingPool, setRefreshingPool] = useState<boolean>(false);
-
-  const [discoveredWallets, setDiscoveredWallets] = useState<
-    DiscoveredWallet[]
-  >([]);
-  const [walletState, setWalletState] = useState<ConnectedBscWallet | null>(
-    null
-  );
-  const [connectingWalletId, setConnectingWalletId] = useState<string | null>(
-    null
-  );
-  const [switchingChain, setSwitchingChain] = useState<boolean>(false);
-  const [walletError, setWalletError] = useState<string | null>(null);
-  const [useGaslessDefault, setUseGaslessDefault] = useState<boolean>(true);
 
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [receipts, setReceipts] = useState<SettlementReceipt[]>([]);
@@ -274,9 +236,6 @@ export default function PayoutsPage() {
   }, []);
 
   useEffect(() => {
-    setIsMobile(isMobileBrowser());
-    setDeepLinks(getMobileWalletDeepLinks(window.location.href));
-
     const existingKeyring = loadKeyring();
     if (existingKeyring) {
       setKeyring(existingKeyring);
@@ -307,85 +266,10 @@ export default function PayoutsPage() {
 
     void refreshLiveOnChainAndReceipts();
 
-    void discoverInjectedWallets().then((wallets) => {
-      setDiscoveredWallets(wallets);
-    });
-
     void fetchRelayerStatus().then((status) => {
       setRelayerStatus(status);
     });
   }, [refreshLiveOnChainAndReceipts]);
-
-  // Keep connected wallet synced with live EIP-1193 chain & account changes
-  useEffect(() => {
-    if (!walletState?.isInjected) return;
-    const provider = getActiveWalletProvider();
-    if (!provider?.on || !provider?.removeListener) return;
-
-    const onChainChanged = (chainIdHex: unknown) => {
-      const nextChainId =
-        typeof chainIdHex === "string"
-          ? chainIdHex.startsWith("0x")
-            ? parseInt(chainIdHex, 16)
-            : parseInt(chainIdHex, 10)
-          : typeof chainIdHex === "number"
-            ? chainIdHex
-            : 0;
-      const isCorrect = nextChainId === BSC_TESTNET_CONFIG.chainId;
-      setWalletState((prev) =>
-        prev
-          ? {
-              ...prev,
-              chainId: nextChainId,
-              isCorrectChain: isCorrect,
-              switchWarning: isCorrect
-                ? undefined
-                : `Connected to Chain ID ${nextChainId}. Switch to BNB Smart Chain Testnet (97).`,
-            }
-          : null
-      );
-      if (walletState.address) {
-        void readWalletBalance(walletState.address, provider).then((bal) => {
-          setWalletState((prev) =>
-            prev ? { ...prev, balanceBnb: bal } : null
-          );
-        });
-      }
-    };
-
-    const onAccountsChanged = (accountsVal: unknown) => {
-      const accounts = Array.isArray(accountsVal)
-        ? (accountsVal as string[])
-        : [];
-      if (accounts.length === 0) {
-        setWalletState(null);
-        setUseGaslessDefault(true);
-        return;
-      }
-      const nextAddress = accounts[0];
-      setWalletState((prev) =>
-        prev ? { ...prev, address: nextAddress } : null
-      );
-      void readWalletBalance(nextAddress, provider).then((bal) => {
-        setWalletState((prev) => (prev ? { ...prev, balanceBnb: bal } : null));
-      });
-    };
-
-    const onDisconnect = () => {
-      setWalletState(null);
-      setUseGaslessDefault(true);
-    };
-
-    provider.on("chainChanged", onChainChanged);
-    provider.on("accountsChanged", onAccountsChanged);
-    provider.on("disconnect", onDisconnect);
-
-    return () => {
-      provider.removeListener?.("chainChanged", onChainChanged);
-      provider.removeListener?.("accountsChanged", onAccountsChanged);
-      provider.removeListener?.("disconnect", onDisconnect);
-    };
-  }, [walletState?.isInjected, walletState?.address]);
 
   // Pending Clips Math
   const pendingSubmissions = useMemo(
@@ -622,61 +506,6 @@ export default function PayoutsPage() {
     }
   };
 
-  const handleConnectInjected = async (wallet?: DiscoveredWallet) => {
-    setWalletError(null);
-    setConnectingWalletId(wallet?.id ?? "default");
-    try {
-      const connected = await connectBscTestnetWallet(wallet ?? null);
-      setWalletState(connected);
-      setUseGaslessDefault(false);
-      if (connected.switchWarning) {
-        setWalletError(connected.switchWarning);
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Could not connect wallet.";
-      setWalletError(msg);
-    } finally {
-      setConnectingWalletId(null);
-    }
-  };
-
-  const handleDisconnectWallet = async () => {
-    await disconnectActiveWallet();
-    setWalletState(null);
-    setUseGaslessDefault(true);
-    setWalletError(null);
-  };
-
-  const handleSwitchChain = async () => {
-    setWalletError(null);
-    setSwitchingChain(true);
-    try {
-      const provider = getActiveWalletProvider();
-      const result = await switchToBscTestnet(provider);
-      if (result.switched) {
-        const balanceBnb = walletState?.address
-          ? await readWalletBalance(walletState.address, provider)
-          : "0.0000";
-        setWalletState((prev) =>
-          prev
-            ? {
-                ...prev,
-                chainId: result.chainId,
-                isCorrectChain: true,
-                balanceBnb,
-                switchWarning: undefined,
-              }
-            : null
-        );
-      } else if (result.error) {
-        setWalletError(result.error);
-      }
-    } finally {
-      setSwitchingChain(false);
-    }
-  };
-
   const handleSettlePrivately = async () => {
     if (!keyring || !isValidPayAddress(keyring.payAddress)) {
       setSettleError("Generate or restore a valid shielded PayAddress first.");
@@ -695,8 +524,6 @@ export default function PayoutsPage() {
         submissions: pendingSubmissions,
         recipientPayAddress: keyring.payAddress,
         protocol: DEFAULT_PRIVACY_PROTOCOL,
-        useLiveWallet: !useGaslessDefault && Boolean(walletState?.isInjected),
-        connectedAddress: walletState?.address ?? null,
       });
 
       const settledIds = pendingSubmissions.map((s) => s.id);
@@ -919,26 +746,19 @@ export default function PayoutsPage() {
             {/* Inline Cash-Out Drawer */}
             {cashOutOpen && (
               <div className="space-y-3.5 rounded-xl border border-emerald-500/30 bg-zinc-950/90 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
                   <label
                     htmlFor="cashout-wallet-input"
                     className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300"
                   >
-                    BSC Testnet Wallet Address
+                    Destination BNB Smart Chain Address (Exchange or Personal Wallet)
                   </label>
-                  {walletState?.address && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCashOutAddress(walletState.address);
-                        setCashOutError(null);
-                      }}
-                      className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-mono text-[10px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
-                    >
-                      <Wallet className="h-3 w-3 shrink-0" />
-                      <span>Use Connected Wallet</span>
-                    </button>
-                  )}
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                    No wallet extension needed. Open Binance, OKX, Trust, or any
+                    BNB wallet → <strong>Deposit BNB (BEP-20)</strong> → copy
+                    your <code className="font-mono text-zinc-200">0x...</code>{" "}
+                    address and paste it below.
+                  </p>
                 </div>
 
                 <input
@@ -949,7 +769,7 @@ export default function PayoutsPage() {
                     setCashOutAddress(e.target.value);
                     setCashOutError(null);
                   }}
-                  placeholder="0x... (any fresh BSC Testnet wallet)"
+                  placeholder="Paste any 0x... exchange or personal BNB address"
                   spellCheck={false}
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -1007,7 +827,7 @@ export default function PayoutsPage() {
                   ) : (
                     <>
                       <ArrowUpRight className="h-4 w-4 shrink-0" />
-                      <span>Send Real tBNB Now</span>
+                      <span>Unshield &amp; Send Real tBNB Now</span>
                     </>
                   )}
                 </button>
@@ -1517,7 +1337,7 @@ export default function PayoutsPage() {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold text-zinc-100 sm:text-base">
-                  Advanced Privacy &amp; Wallet Controls
+                  Advanced AnomaPay Privacy &amp; Verification
                 </h2>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
                   <span
@@ -1532,8 +1352,8 @@ export default function PayoutsPage() {
                 </span>
               </div>
               <p className="mt-0.5 truncate text-xs text-zinc-400">
-                4-Key AnomaPay Keyring, Encrypted Backup/Restore, External
-                Wallets, Live Contract &amp; Tamper Verifier
+                4-Key AnomaPay Keyring, Encrypted Backup/Restore, Gasless
+                Relayer, Live Contract &amp; Tamper Verifier
               </p>
             </div>
           </div>
@@ -1927,20 +1747,16 @@ export default function PayoutsPage() {
                 )}
               </section>
 
-              {/* External Wallet / Mobile Deep Links & Relayer Settings Card */}
+              {/* Pure AnomaPay Gasless Relayer & Unshielding Card */}
               <section className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 sm:p-6">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400">
-                      {useGaslessDefault ? (
-                        <Zap className="h-5 w-5" />
-                      ) : (
-                        <Wallet className="h-5 w-5" />
-                      )}
+                      <Zap className="h-5 w-5" />
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-base font-semibold text-zinc-100">
-                        External Wallet &amp; Settlement Mode
+                        AnomaPay Unshielding Relayer
                       </h3>
                       <p className="font-mono text-xs text-zinc-500">
                         {BSC_TESTNET_CONFIG.chainName} · Chain ID{" "}
@@ -1949,207 +1765,65 @@ export default function PayoutsPage() {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setUseGaslessDefault((prev) => !prev)}
-                    className={`inline-flex min-h-[40px] w-full shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[11px] font-medium transition sm:w-auto sm:py-1 ${
-                      useGaslessDefault
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                        : "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                    }`}
-                  >
-                    {useGaslessDefault ? (
-                      <>
-                        <Zap className="h-3 w-3 shrink-0" />
-                        <span>Gasless Relayer: Default</span>
-                      </>
-                    ) : (
-                      <>
-                        <Wallet className="h-3 w-3 shrink-0" />
-                        <span>Self-Custody Wallet</span>
-                      </>
-                    )}
-                  </button>
+                  {relayerStatus?.configured ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-medium text-emerald-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      <span>Relayer Live · {relayerStatus.balanceBnb} tBNB</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-medium text-amber-200">
+                      Relayer Key Not Configured
+                    </span>
+                  )}
                 </div>
 
                 <div className="mt-5 min-w-0 space-y-3">
-                  {/* Gasless Shielded Relayer Status Box */}
-                  {useGaslessDefault && (
-                    <div
-                      className={`min-w-0 rounded-xl border p-3.5 text-xs text-zinc-300 ${
-                        relayerStatus?.configured
-                          ? "border-emerald-500/25 bg-emerald-500/5"
-                          : "border-amber-500/30 bg-amber-500/5"
-                      }`}
+                  <div className="min-w-0 rounded-xl border border-emerald-500/20 bg-zinc-950/75 p-4 text-xs leading-relaxed text-zinc-300">
+                    <p className="font-semibold text-emerald-300">
+                      100% Walletless AnomaPay Flow (Zero Browser Extensions)
+                    </p>
+                    <p className="mt-1.5 text-zinc-400">
+                      Contributors never connect a browser wallet. Earnings are
+                      credited privately to your local{" "}
+                      <strong className="text-zinc-200">
+                        AnomaPay 135-byte PayAddress
+                      </strong>{" "}
+                      on{" "}
+                      <code className="font-mono text-amber-300">
+                        EgoShieldPool
+                      </code>
+                      , and when you cash out, our relayer unshields real BNB
+                      straight to any pasted{" "}
+                      <code className="font-mono text-emerald-300">0x...</code>{" "}
+                      exchange (Binance, OKX, Coinbase) or personal wallet
+                      address.
+                    </p>
+                  </div>
+
+                  {relayerStatus?.relayerAddress && (
+                    <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">
+                      <div className="flex items-center justify-between gap-2 text-zinc-500">
+                        <span>Relayer Signer</span>
+                        <span className="text-emerald-400">
+                          {relayerStatus.balanceBnb} tBNB gas pool
+                        </span>
+                      </div>
+                      <p className="mt-1 truncate text-zinc-200">
+                        {relayerStatus.relayerAddress}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <a
+                      href={`${BSC_TESTNET_CONFIG.explorerUrl}/address/${activePoolAddress}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 font-mono text-xs font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/20"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className={`font-semibold ${
-                            relayerStatus?.configured
-                              ? "text-emerald-300"
-                              : "text-amber-300"
-                          }`}
-                        >
-                          Gasless Shielded Relayer (Default)
-                        </span>
-                        {relayerStatus?.configured ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                            Relayer Live · {relayerStatus.balanceBnb} tBNB
-                          </span>
-                        ) : (
-                          <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-200">
-                            Relayer Key Not Configured
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1.5 leading-relaxed text-zinc-400">
-                        {relayerStatus?.configured ? (
-                          <>
-                            EgoShield’s BSC Testnet relayer pays gas and calls{" "}
-                            <code className="font-mono text-amber-300">
-                              EgoShieldPool ({shortenAddress(activePoolAddress)}
-                              )
-                            </code>{" "}
-                            for claiming and real tBNB withdrawals—no wallet
-                            extension required.
-                          </>
-                        ) : (
-                          <>
-                            Configure{" "}
-                            <code className="break-all font-mono text-zinc-200">
-                              BSC_TESTNET_RELAYER_PRIVATE_KEY
-                            </code>{" "}
-                            on the server or connect an injected EVM wallet
-                            below to settle directly on{" "}
-                            <code className="font-mono text-amber-300">
-                              EgoShieldPool
-                            </code>
-                            .
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Connected External Wallet Status */}
-                  {walletState && (
-                    <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-mono text-zinc-400">
-                          {walletState.walletName}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
-                              walletState.isCorrectChain
-                                ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                                : "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30"
-                            }`}
-                          >
-                            {walletState.isCorrectChain
-                              ? "BSC Testnet (97)"
-                              : `Wrong Chain (${walletState.chainId})`}
-                          </span>
-                          <span className="font-mono text-emerald-400">
-                            {walletState.balanceBnb} tBNB
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleDisconnectWallet}
-                            title="Disconnect wallet"
-                            className="rounded p-1.5 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
-                          >
-                            <LogOut className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <p className="mt-1.5 min-w-0 truncate font-mono text-xs text-zinc-200">
-                        {walletState.address}
-                      </p>
-
-                      {!walletState.isCorrectChain && (
-                        <button
-                          type="button"
-                          onClick={handleSwitchChain}
-                          disabled={switchingChain}
-                          className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50 sm:w-auto"
-                        >
-                          {switchingChain ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <AlertTriangle className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            Switch to BNB Smart Chain Testnet (Chain 97)
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {walletError && (
-                    <p className="break-words rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                      {walletError}
-                    </p>
-                  )}
-
-                  {/* External Wallet Options: EIP-6963 Wallets + Mobile Deep Links */}
-                  <div className="space-y-2.5 pt-1">
-                    <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                      Optional: Connect EIP-6963 Wallet or Mobile Wallet App
-                      (Chain 97)
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {discoveredWallets.map((w) => (
-                        <button
-                          key={w.id}
-                          type="button"
-                          onClick={() => handleConnectInjected(w)}
-                          disabled={connectingWalletId !== null}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
-                        >
-                          {connectingWalletId === w.id ? (
-                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                          ) : (
-                            <Wallet className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <span>{w.name}</span>
-                        </button>
-                      ))}
-
-                      {isMobile &&
-                        discoveredWallets.length === 0 &&
-                        deepLinks && (
-                          <>
-                            <a
-                              href={deepLinks.metamask}
-                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20"
-                            >
-                              <Smartphone className="h-3.5 w-3.5 shrink-0" />
-                              <span>Open in MetaMask</span>
-                            </a>
-                            <a
-                              href={deepLinks.trust}
-                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-200 transition hover:border-zinc-600"
-                            >
-                              <Smartphone className="h-3.5 w-3.5 shrink-0" />
-                              <span>Open in Trust Wallet</span>
-                            </a>
-                          </>
-                        )}
-
-                      <a
-                        href={`${BSC_TESTNET_CONFIG.explorerUrl}/address/${activePoolAddress}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex min-h-[44px] items-center gap-1 px-2 font-mono text-xs text-zinc-400 hover:text-zinc-200"
-                      >
-                        <span>EgoShieldPool on BscScan</span>
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                      </a>
-                    </div>
+                      <span>View EgoShieldPool on BscScan</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                    </a>
                   </div>
                 </div>
               </section>

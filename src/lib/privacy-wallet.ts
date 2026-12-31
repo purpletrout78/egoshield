@@ -1,4 +1,3 @@
-import { encodeFunctionData } from "viem";
 import type {
   EncryptedKeyringBackup,
   PrivacyProtocol,
@@ -8,10 +7,7 @@ import type {
   WithdrawalRecord,
 } from "@/types/egoshield";
 import { encodeBase58, randomHex, sha256Hex } from "@/lib/crypto";
-import {
-  EGOSHIELD_POOL_ABI,
-  EGOSHIELD_POOL_ADDRESS,
-} from "@/lib/egoshield-contract";
+import { EGOSHIELD_POOL_ADDRESS } from "@/lib/egoshield-contract";
 
 export const BSC_TESTNET_CONFIG = {
   chainId: 97,
@@ -30,33 +26,6 @@ export const BSC_TESTNET_CONFIG = {
   },
 } as const;
 
-export interface Eip1193RequestArgs {
-  method: string;
-  params?: unknown[];
-}
-
-export interface Eip1193Provider {
-  request: (args: Eip1193RequestArgs) => Promise<unknown>;
-  on?: (event: string, listener: (...args: unknown[]) => void) => void;
-  removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
-  disconnect?: () => Promise<void>;
-  isMetaMask?: boolean;
-  isRabby?: boolean;
-  isCoinbaseWallet?: boolean;
-  isTrust?: boolean;
-  isBraveWallet?: boolean;
-  isPhantom?: boolean;
-  providers?: Eip1193Provider[];
-}
-
-export interface DiscoveredWallet {
-  id: string;
-  name: string;
-  rdns: string;
-  icon?: string;
-  provider: Eip1193Provider;
-}
-
 export interface RelayerStatus {
   configured: boolean;
   relayerAddress?: string;
@@ -64,53 +33,6 @@ export interface RelayerStatus {
   contractAddress: string;
   chainId: number;
   chainName: string;
-}
-
-interface Eip6963ProviderDetail {
-  info: {
-    uuid: string;
-    name: string;
-    icon: string;
-    rdns: string;
-  };
-  provider: Eip1193Provider;
-}
-
-interface EthereumWindow extends Window {
-  ethereum?: Eip1193Provider;
-}
-
-interface ProviderRpcError {
-  code?: number;
-  message?: string;
-  data?: {
-    originalError?: {
-      code?: number;
-      message?: string;
-    };
-  };
-}
-
-let activeProviderRef: Eip1193Provider | null = null;
-
-export function isMobileBrowser(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-    navigator.userAgent
-  );
-}
-
-export function getMobileWalletDeepLinks(currentUrl: string): {
-  metamask: string;
-  trust: string;
-} {
-  const cleanDappUrl = currentUrl.replace(/^https?:\/\//i, "");
-  return {
-    metamask: `https://link.metamask.io/dapp/${cleanDappUrl}`,
-    trust: `https://link.trustwallet.com/open_url?coin_id=20000714&url=${encodeURIComponent(
-      currentUrl
-    )}`,
-  };
 }
 
 export async function fetchRelayerStatus(): Promise<RelayerStatus> {
@@ -136,134 +58,6 @@ export async function fetchRelayerStatus(): Promise<RelayerStatus> {
       chainName: BSC_TESTNET_CONFIG.chainName,
     };
   }
-}
-
-function inferLegacyWalletName(provider: Eip1193Provider): string {
-  if (provider.isRabby) return "Rabby Wallet";
-  if (provider.isTrust) return "Trust Wallet";
-  if (provider.isCoinbaseWallet) return "Coinbase Wallet";
-  if (provider.isBraveWallet) return "Brave Wallet";
-  if (provider.isPhantom) return "Phantom";
-  if (provider.isMetaMask) return "MetaMask";
-  return "Browser Wallet";
-}
-
-function inferLegacyRdns(provider: Eip1193Provider): string {
-  if (provider.isRabby) return "io.rabby";
-  if (provider.isTrust) return "com.trustwallet.app";
-  if (provider.isCoinbaseWallet) return "com.coinbase.wallet";
-  if (provider.isBraveWallet) return "com.brave.wallet";
-  if (provider.isPhantom) return "app.phantom";
-  if (provider.isMetaMask) return "io.metamask";
-  return "injected.ethereum";
-}
-
-/**
- * Discovers installed EVM wallets via EIP-6963 (eliminating `window.ethereum`
- * collisions when multiple extensions are installed simultaneously) with
- * fallback to legacy `window.ethereum`.
- */
-export async function discoverInjectedWallets(
-  timeoutMs = 250
-): Promise<DiscoveredWallet[]> {
-  if (typeof window === "undefined") {
-    return [];
-  }
-
-  const found = new Map<string, DiscoveredWallet>();
-
-  await new Promise<void>((resolve) => {
-    const onAnnounce = (event: Event) => {
-      const customEvent = event as CustomEvent<Eip6963ProviderDetail>;
-      const detail = customEvent.detail;
-      if (!detail?.provider || !detail?.info) return;
-      const key = detail.info.rdns || detail.info.uuid || detail.info.name;
-      if (!found.has(key)) {
-        found.set(key, {
-          id: detail.info.uuid || key,
-          name: detail.info.name,
-          rdns: detail.info.rdns || key,
-          icon: detail.info.icon,
-          provider: detail.provider,
-        });
-      }
-    };
-
-    window.addEventListener("eip6963:announceProvider", onAnnounce);
-    window.dispatchEvent(new Event("eip6963:requestProvider"));
-
-    window.setTimeout(() => {
-      window.removeEventListener("eip6963:announceProvider", onAnnounce);
-      resolve();
-    }, timeoutMs);
-  });
-
-  const ethWindow = window as EthereumWindow;
-  const legacyRoot = ethWindow.ethereum;
-  if (legacyRoot) {
-    const legacyList =
-      Array.isArray(legacyRoot.providers) && legacyRoot.providers.length > 0
-        ? legacyRoot.providers
-        : [legacyRoot];
-
-    for (const p of legacyList) {
-      if (!p || typeof p.request !== "function") continue;
-      const rdns = inferLegacyRdns(p);
-      const alreadyExists = Array.from(found.values()).some(
-        (w) => w.provider === p || w.rdns === rdns
-      );
-      if (!alreadyExists) {
-        found.set(rdns, {
-          id: rdns,
-          name: inferLegacyWalletName(p),
-          rdns,
-          provider: p,
-        });
-      }
-    }
-  }
-
-  const priority = (rdns: string): number => {
-    if (rdns.includes("metamask")) return 0;
-    if (rdns.includes("rabby")) return 1;
-    if (rdns.includes("trust")) return 2;
-    if (rdns.includes("coinbase")) return 3;
-    if (rdns.includes("okx")) return 4;
-    if (rdns.includes("brave")) return 5;
-    if (rdns.includes("phantom")) return 8;
-    return 6;
-  };
-
-  return Array.from(found.values()).sort(
-    (a, b) => priority(a.rdns) - priority(b.rdns)
-  );
-}
-
-function getFallbackEthereumProvider(): Eip1193Provider | null {
-  if (activeProviderRef) {
-    return activeProviderRef;
-  }
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const ethWindow = window as EthereumWindow;
-  const root = ethWindow.ethereum;
-  if (!root) return null;
-  if (Array.isArray(root.providers) && root.providers.length > 0) {
-    const metamask = root.providers.find(
-      (p) => p.isMetaMask && !p.isBraveWallet && !p.isPhantom
-    );
-    return metamask ?? root.providers[0];
-  }
-  return root;
-}
-
-export function getActiveWalletProvider(): Eip1193Provider | null {
-  return getFallbackEthereumProvider();
-}
-
-export async function disconnectActiveWallet(): Promise<void> {
-  activeProviderRef = null;
 }
 
 function getSubtleCrypto(): { webCrypto: Crypto; subtle: SubtleCrypto } {
@@ -325,80 +119,6 @@ function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 
 function stripHexPrefix(hex: string): string {
   return hex.startsWith("0x") ? hex.slice(2) : hex;
-}
-
-function toBytes32Hex(hex: string): `0x${string}` {
-  const clean = stripHexPrefix(hex.trim()).toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(clean)) {
-    throw new Error("Expected a 64-character hex string for bytes32 conversion.");
-  }
-  return `0x${clean}` as `0x${string}`;
-}
-
-function parseChainId(chainIdVal: unknown): number {
-  if (typeof chainIdVal === "number") return chainIdVal;
-  if (typeof chainIdVal === "string") {
-    return chainIdVal.startsWith("0x")
-      ? parseInt(chainIdVal, 16)
-      : parseInt(chainIdVal, 10);
-  }
-  return 0;
-}
-
-function formatWeiHexToBnb(weiHex: string): string {
-  try {
-    const wei = BigInt(weiHex);
-    const divisor = BigInt("1000000000000000000");
-    const whole = wei / divisor;
-    const remainder = wei % divisor;
-    const fracStr = remainder.toString().padStart(18, "0").slice(0, 4);
-    return `${whole.toString()}.${fracStr}`;
-  } catch {
-    return "0.0000";
-  }
-}
-
-function isUnrecognizedChainError(err: unknown): boolean {
-  const rpcErr = err as ProviderRpcError;
-  const code = rpcErr?.code ?? rpcErr?.data?.originalError?.code;
-  if (code === 4902 || code === -32603) {
-    return true;
-  }
-  const msg = `${rpcErr?.message ?? ""} ${rpcErr?.data?.originalError?.message ?? ""}`.toLowerCase();
-  return (
-    msg.includes("unrecognized chain") ||
-    msg.includes("unknown chain") ||
-    msg.includes("not added") ||
-    msg.includes("try adding") ||
-    msg.includes("4902")
-  );
-}
-
-function formatFriendlyWalletError(
-  err: unknown,
-  context: "connection" | "transaction" = "connection"
-): string {
-  const rpcErr = err as ProviderRpcError;
-  const code = rpcErr?.code ?? rpcErr?.data?.originalError?.code;
-  const raw = (rpcErr?.message ?? (err instanceof Error ? err.message : "")).trim();
-
-  if (code === 4001 || raw.toLowerCase().includes("user rejected")) {
-    return context === "transaction"
-      ? "Transaction request was cancelled in your wallet."
-      : "Connection request was cancelled in your wallet.";
-  }
-  if (code === -32002) {
-    return "A wallet popup is already pending. Open your wallet extension to approve it.";
-  }
-  if (raw.toLowerCase().includes("not connected") || code === 4900) {
-    return "Wallet extension is locked or conflicting with another wallet. Unlock your wallet (or use Gasless Shielded Payouts) and try again.";
-  }
-  return (
-    raw ||
-    (context === "transaction"
-      ? "Wallet failed to submit the BNB Smart Chain Testnet transaction."
-      : "Could not connect wallet. Ensure your Web3 wallet is unlocked.")
-  );
 }
 
 async function generateFallbackShieldedKeyring(): Promise<ShieldedKeyring> {
@@ -1305,217 +1025,22 @@ export async function verifySelectiveDisclosureReceipt(
   };
 }
 
-/**
- * Switches the given (or active) Web3 wallet to BNB Smart Chain Testnet (chainId 97 / 0x61),
- * automatically adding the network via `wallet_addEthereumChain` when missing.
- */
-export async function switchToBscTestnet(
-  targetProvider?: Eip1193Provider | null
-): Promise<{ switched: boolean; chainId: number; error?: string }> {
-  const provider = targetProvider ?? getFallbackEthereumProvider();
-  if (!provider) {
-    return {
-      switched: false,
-      chainId: 0,
-      error: "No Web3 wallet provider found.",
-    };
-  }
-
-  try {
-    const currentHex = await provider.request({ method: "eth_chainId" });
-    const currentChain = parseChainId(currentHex);
-    if (currentChain === BSC_TESTNET_CONFIG.chainId) {
-      return { switched: true, chainId: currentChain };
-    }
-  } catch {
-    // Proceed to switch request
-  }
-
-  try {
-    await provider.request({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: BSC_TESTNET_CONFIG.chainIdHex }],
-    });
-  } catch (err: unknown) {
-    if (isUnrecognizedChainError(err)) {
-      try {
-        await provider.request({
-          method: "wallet_addEthereumChain",
-          params: [
-            {
-              chainId: BSC_TESTNET_CONFIG.chainIdHex,
-              chainName: BSC_TESTNET_CONFIG.chainName,
-              nativeCurrency: BSC_TESTNET_CONFIG.nativeCurrency,
-              rpcUrls: [...BSC_TESTNET_CONFIG.rpcUrls],
-              blockExplorerUrls: [BSC_TESTNET_CONFIG.explorerUrl],
-            },
-          ],
-        });
-        try {
-          await provider.request({
-            method: "wallet_switchEthereumChain",
-            params: [{ chainId: BSC_TESTNET_CONFIG.chainIdHex }],
-          });
-        } catch {
-          // Ignore if already switched on add
-        }
-      } catch (addErr: unknown) {
-        const currentHex = await provider
-          .request({ method: "eth_chainId" })
-          .catch(() => "0x0");
-        return {
-          switched: false,
-          chainId: parseChainId(currentHex),
-          error: formatFriendlyWalletError(addErr),
-        };
-      }
-    } else {
-      const currentHex = await provider
-        .request({ method: "eth_chainId" })
-        .catch(() => "0x0");
-      return {
-        switched: false,
-        chainId: parseChainId(currentHex),
-        error: formatFriendlyWalletError(err),
-      };
-    }
-  }
-
-  const finalHex = await provider
-    .request({ method: "eth_chainId" })
-    .catch(() => BSC_TESTNET_CONFIG.chainIdHex);
-  const finalChainId = parseChainId(finalHex);
-
-  return {
-    switched: finalChainId === BSC_TESTNET_CONFIG.chainId,
-    chainId: finalChainId,
-    error:
-      finalChainId === BSC_TESTNET_CONFIG.chainId
-        ? undefined
-        : `Wallet remained on Chain ID ${finalChainId}. Please switch to BNB Smart Chain Testnet (97).`,
-  };
-}
-
-export interface ConnectedBscWallet {
-  address: string;
-  chainId: number;
-  isCorrectChain: boolean;
-  isInjected: boolean;
-  connectionType: "injected";
-  balanceBnb: string;
-  walletName: string;
-  switchWarning?: string;
-}
-
-export async function readWalletBalance(
-  address: string,
-  targetProvider?: Eip1193Provider | null
-): Promise<string> {
-  const provider = targetProvider ?? getFallbackEthereumProvider();
-  if (!provider) return "0.0000";
-  try {
-    const balanceHex = (await provider.request({
-      method: "eth_getBalance",
-      params: [address, "latest"],
-    })) as string;
-    if (typeof balanceHex === "string") {
-      return formatWeiHexToBnb(balanceHex);
-    }
-  } catch {
-    // Ignore RPC errors on balance read
-  }
-  return "0.0000";
-}
-
-/**
- * Connects to a chosen EIP-6963 wallet (or best detected EVM wallet),
- * switches automatically to BNB Smart Chain Testnet (0x61 / Chain ID 97),
- * and reads the account's tBNB balance.
- */
-export async function connectBscTestnetWallet(
-  selectedWallet?: DiscoveredWallet | null
-): Promise<ConnectedBscWallet> {
-  let wallet = selectedWallet ?? null;
-
-  if (!wallet) {
-    const discovered = await discoverInjectedWallets();
-    if (discovered.length > 0) {
-      wallet = discovered[0];
-    }
-  }
-
-  const provider = wallet?.provider ?? getFallbackEthereumProvider();
-  const walletName =
-    wallet?.name ??
-    (provider ? inferLegacyWalletName(provider) : "Browser Wallet");
-
-  if (!provider) {
-    throw new Error(
-      "No browser wallet detected. Use Gasless Shielded Payouts (no wallet needed), or open in MetaMask / Trust Wallet mobile."
-    );
-  }
-
-  let accounts: string[] = [];
-  try {
-    const reqAccounts = (await provider.request({
-      method: "eth_requestAccounts",
-    })) as string[];
-    if (Array.isArray(reqAccounts)) {
-      accounts = reqAccounts;
-    }
-  } catch (err: unknown) {
-    throw new Error(formatFriendlyWalletError(err, "connection"));
-  }
-
-  if (accounts.length === 0) {
-    throw new Error("Wallet connection returned no accounts.");
-  }
-
-  activeProviderRef = provider;
-  const address = accounts[0];
-
-  const switchResult = await switchToBscTestnet(provider);
-  const balanceBnb = await readWalletBalance(address, provider);
-
-  return {
-    address,
-    chainId: switchResult.chainId,
-    isCorrectChain: switchResult.switched,
-    isInjected: true,
-    connectionType: "injected",
-    balanceBnb,
-    walletName,
-    switchWarning: switchResult.switched ? undefined : switchResult.error,
-  };
-}
-
 export interface ShieldedSettlementParams {
   submissions: SubmissionRecord[];
   recipientPayAddress: string;
   protocol: PrivacyProtocol;
-  useLiveWallet: boolean;
-  connectedAddress?: string | null;
 }
 
 /**
- * Executes a real on-chain shielded batch settlement via `EgoShieldPool.settleShieldedBatch(...)`
- * on BNB Smart Chain Testnet (Chain ID 97):
- * 1. When `useLiveWallet` is enabled with a connected injected wallet, encodes the contract call
- *    and broadcasts directly from the user's wallet on Chain 97.
- * 2. Otherwise (Gasless / Mobile-First default), submits to `POST /api/relayer-settle` which
- *    executes `EgoShieldPool.settleShieldedBatch(...)` on-chain with zero gas required from the user.
- * Never fabricates simulated or mock transactions — throws a clear Error if on-chain settlement fails.
+ * Executes a real gasless on-chain shielded batch settlement via
+ * `POST /api/relayer-settle` -> `EgoShieldPool.settleShieldedBatch(...)`
+ * on BNB Smart Chain Testnet (Chain ID 97).
+ * Uses pure AnomaPay shielded PayAddresses—zero browser wallet extension needed.
  */
 export async function executeShieldedSettlement(
   params: ShieldedSettlementParams
 ): Promise<SettlementReceipt> {
-  const {
-    submissions,
-    recipientPayAddress,
-    protocol,
-    useLiveWallet,
-    connectedAddress,
-  } = params;
+  const { submissions, recipientPayAddress, protocol } = params;
 
   if (!Array.isArray(submissions) || submissions.length === 0) {
     throw new Error("Select at least one verified POV submission to settle.");
@@ -1579,76 +1104,6 @@ export async function executeShieldedSettlement(
       settledAt,
     })
   );
-
-  const poolCommitmentBytes32 = toBytes32Hex(poolCommitment);
-  const nullifierBytes32 = toBytes32Hex(nullifierHash);
-  const contentRootBytes32 = toBytes32Hex(contentRoot);
-
-  const provider = getFallbackEthereumProvider();
-
-  if (useLiveWallet && connectedAddress && provider) {
-    const switched = await switchToBscTestnet(provider);
-    if (!switched.switched) {
-      throw new Error(
-        switched.error ||
-          "Please switch your wallet to BNB Smart Chain Testnet (Chain ID 97) before settling on-chain."
-      );
-    }
-
-    const data = encodeFunctionData({
-      abi: EGOSHIELD_POOL_ABI,
-      functionName: "settleShieldedBatch",
-      args: [
-        poolCommitmentBytes32,
-        nullifierBytes32,
-        contentRootBytes32,
-        submissions.length,
-      ],
-    });
-
-    let liveHash: unknown;
-    try {
-      liveHash = await provider.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: connectedAddress,
-            to: EGOSHIELD_POOL_ADDRESS,
-            value: "0x0",
-            data,
-          },
-        ],
-      });
-    } catch (err: unknown) {
-      throw new Error(formatFriendlyWalletError(err, "transaction"));
-    }
-
-    if (typeof liveHash !== "string" || !liveHash.startsWith("0x")) {
-      throw new Error(
-        "Wallet did not return a valid BNB Smart Chain Testnet transaction hash."
-      );
-    }
-
-    return {
-      id: `rcpt_${randomHex(8)}`,
-      settledAt,
-      chainId: BSC_TESTNET_CONFIG.chainId,
-      chainName: BSC_TESTNET_CONFIG.chainName,
-      protocol,
-      contractAddress: EGOSHIELD_POOL_ADDRESS,
-      txHash: liveHash,
-      isLiveTestnetTx: true,
-      settlementMode: "wallet",
-      nullifierHash,
-      poolCommitment,
-      contentRoot,
-      recipientPayAddress: normalizedRecipient,
-      submissionIds,
-      totalAmountUsd,
-      totalAmountBnb,
-      selectiveDisclosureProof,
-    };
-  }
 
   let res: Response;
   try {
