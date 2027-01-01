@@ -26,7 +26,9 @@ import {
   addServerSubmission,
   confirmDailyWithdrawalQuota,
   DuplicateWithdrawalReceiptError,
+  readServerReceipts,
   readServerSubmissions,
+  readServerTasks,
   readServerWithdrawals,
   readSettlementLock,
   readWithdrawalLock,
@@ -2147,5 +2149,81 @@ test("26. Endpoint-level concurrent POST /api/relayer-withdraw race: overlapping
   } finally {
     globalThis.fetch = originalFetch;
     delete process.env.BSC_TESTNET_RELAYER_PRIVATE_KEY;
+  }
+});
+
+test("27. Concurrent multi-contributor writes: 6 simultaneous POST /api/submissions and 6 simultaneous addServerReceipt calls suffer zero lost updates via cross-instance state mutex", async () => {
+  const contributors = await Promise.all(
+    Array.from({ length: 6 }, () => generateShieldedKeyring())
+  );
+
+  // 27a. Fire 6 simultaneous POST /api/submissions from 6 distinct contributors
+  const submissionResults = await Promise.all(
+    contributors.map((keyring, idx) =>
+      createSignedSubmission(keyring, {
+        id: `sub_concurrent_${idx}_${randomHex(4)}`,
+        taskId: "task_laundry_01",
+        durationSec: 60,
+      })
+    )
+  );
+
+  for (const [idx, result] of submissionResults.entries()) {
+    assert.equal(
+      result.response.status,
+      201,
+      `Contributor ${idx} POST /api/submissions should return 201`
+    );
+    assert.equal(result.body.ok, true);
+  }
+
+  const persistedSubmissions = await readServerSubmissions();
+  assert.equal(persistedSubmissions.length, 6);
+
+  for (const result of submissionResults) {
+    const found = persistedSubmissions.find(
+      (s) => s.id === result.payload.id
+    );
+    assert.ok(
+      found,
+      `Submission ${result.payload.id} must survive concurrent writes intact`
+    );
+    assert.equal(
+      found.contributorPayAddress,
+      result.payload.contributorPayAddress
+    );
+    assert.equal(found.status, "pending_payout");
+    assert.equal(found.payoutUsd, 0.55);
+  }
+
+  // Verify tasks.json completedMinutes also serialized cleanly across all 6 concurrent submissions
+  const tasks = await readServerTasks();
+  const laundryTask = tasks.find((t) => t.id === "task_laundry_01");
+  assert.equal(laundryTask?.completedMinutes, 6);
+
+  // 27b. Fire 6 simultaneous addServerReceipt calls for the 6 distinct contributors
+  const receiptsToAdd = contributors.map((keyring, idx) =>
+    buildSettlementReceipt({
+      id: `rcpt_concurrent_${idx}_${randomHex(4)}`,
+      recipientPayAddress: keyring.payAddress,
+      submissionIds: [submissionResults[idx].payload.id],
+      totalAmountUsd: 0.55,
+      totalAmountBnb: 0.000887,
+    })
+  );
+
+  await Promise.all(receiptsToAdd.map((receipt) => addServerReceipt(receipt)));
+
+  const persistedReceipts = await readServerReceipts();
+  assert.equal(persistedReceipts.length, 6);
+
+  for (const expected of receiptsToAdd) {
+    const found = persistedReceipts.find((r) => r.id === expected.id);
+    assert.ok(
+      found,
+      `Receipt ${expected.id} must survive concurrent writes intact`
+    );
+    assert.equal(found.recipientPayAddress, expected.recipientPayAddress);
+    assert.deepEqual(found.submissionIds, expected.submissionIds);
   }
 });

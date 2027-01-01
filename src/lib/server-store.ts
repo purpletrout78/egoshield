@@ -29,6 +29,7 @@ const BLOB_WITHDRAWAL_LOCKS_PREFIX = "egoshield/withdrawal-locks";
 const BLOB_SETTLEMENT_LOCKS_PREFIX = "egoshield/settlement-locks";
 const BLOB_QUOTA_PREFIX = "egoshield/quota";
 const BLOB_QUOTA_LOCKS_PREFIX = "egoshield/quota-locks";
+const BLOB_STATE_LOCKS_PREFIX = "egoshield/state-locks";
 const BLOB_CLIPS_PREFIX = "egoshield/clips";
 
 const LOCAL_STORE_DIR = "/tmp/egoshield-store";
@@ -41,11 +42,13 @@ const LOCAL_WITHDRAWAL_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "withdrawal-locks"
 const LOCAL_SETTLEMENT_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "settlement-locks");
 const LOCAL_QUOTA_DIR = path.join(LOCAL_STORE_DIR, "quota");
 const LOCAL_QUOTA_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "quota-locks");
+const LOCAL_STATE_LOCKS_DIR = path.join(LOCAL_STORE_DIR, "state-locks");
 const LOCAL_CLIPS_DIR = path.join(LOCAL_STORE_DIR, "clips");
 
 export const STALE_RESERVED_LOCK_TTL_MS = 5 * 60 * 1000; // 5 minutes pre-broadcast crash window
 export const STALE_BROADCAST_LOCK_TTL_MS = 10 * 60 * 1000; // 10 minutes post-broadcast reconcile window
 const QUOTA_MUTEX_STALE_MS = 30 * 1000; // 30 seconds stale mutex recovery
+const STATE_MUTEX_STALE_MS = 30 * 1000; // 30 seconds stale state mutex recovery
 
 const LEGACY_MOCK_TASK_IDS: ReadonlySet<string> = new Set([
   "task_groceries_03",
@@ -348,31 +351,43 @@ export async function createServerTask(
     createdAt: new Date().toISOString(),
   };
 
-  const existing = (await readServerTasks()).filter(
-    (task) => task.id !== newTask.id
-  );
-  const updated = [newTask, ...existing];
-  await writeJsonState(BLOB_TASKS_PATH, LOCAL_TASKS_FILE, updated);
-  return newTask;
+  return withStateMutex("tasks", async () => {
+    const existing = (await readServerTasks()).filter(
+      (task) => task.id !== newTask.id
+    );
+    const updated = [newTask, ...existing];
+    await writeJsonState(BLOB_TASKS_PATH, LOCAL_TASKS_FILE, updated);
+    return newTask;
+  });
 }
 
 export async function addServerSubmission(
   sub: SubmissionRecord
 ): Promise<SubmissionRecord[]> {
-  const existing = await readServerSubmissions();
-  const alreadyExists = existing.some((item) => item.id === sub.id);
-  const updated = alreadyExists
-    ? existing.map((item) => (item.id === sub.id ? sub : item))
-    : [sub, ...existing];
+  const updated = await withStateMutex("submissions", async () => {
+    const existing = await readServerSubmissions();
+    const alreadyExists = existing.some((item) => item.id === sub.id);
+    const next = alreadyExists
+      ? existing.map((item) => (item.id === sub.id ? sub : item))
+      : [sub, ...existing];
 
-  await writeJsonState(BLOB_SUBMISSIONS_PATH, LOCAL_SUBMISSIONS_FILE, updated);
+    await writeJsonState(BLOB_SUBMISSIONS_PATH, LOCAL_SUBMISSIONS_FILE, next);
+    return next;
+  });
 
-  const storedTasks = await readJsonState<PovTask[]>(
-    BLOB_TASKS_PATH,
-    LOCAL_TASKS_FILE
-  );
-  const recomputedTasks = mergeTasksWithDefaults(storedTasks, updated);
-  await writeJsonState(BLOB_TASKS_PATH, LOCAL_TASKS_FILE, recomputedTasks);
+  // Acquire the tasks mutex sequentially (never nested inside the submissions mutex)
+  // and re-read latest submissions so concurrent task/submission updates never race or deadlock.
+  await withStateMutex("tasks", async () => {
+    const [storedTasks, latestSubmissions] = await Promise.all([
+      readJsonState<PovTask[]>(BLOB_TASKS_PATH, LOCAL_TASKS_FILE),
+      readServerSubmissions(),
+    ]);
+    const recomputedTasks = mergeTasksWithDefaults(
+      storedTasks,
+      latestSubmissions
+    );
+    await writeJsonState(BLOB_TASKS_PATH, LOCAL_TASKS_FILE, recomputedTasks);
+  });
 
   return updated;
 }
@@ -382,19 +397,21 @@ export async function markServerSubmissionsSettled(
   receiptId: string
 ): Promise<SubmissionRecord[]> {
   const idSet = new Set(submissionIds);
-  const existing = await readServerSubmissions();
-  const updated = existing.map((sub) =>
-    idSet.has(sub.id)
-      ? {
-          ...sub,
-          status: "settled_privately" as const,
-          settlementReceiptId: receiptId,
-        }
-      : sub
-  );
+  return withStateMutex("submissions", async () => {
+    const existing = await readServerSubmissions();
+    const updated = existing.map((sub) =>
+      idSet.has(sub.id)
+        ? {
+            ...sub,
+            status: "settled_privately" as const,
+            settlementReceiptId: receiptId,
+          }
+        : sub
+    );
 
-  await writeJsonState(BLOB_SUBMISSIONS_PATH, LOCAL_SUBMISSIONS_FILE, updated);
-  return updated;
+    await writeJsonState(BLOB_SUBMISSIONS_PATH, LOCAL_SUBMISSIONS_FILE, updated);
+    return updated;
+  });
 }
 
 export async function readServerReceipts(): Promise<SettlementReceipt[]> {
@@ -421,30 +438,16 @@ export async function addServerReceipt(
     protocol: normalizePrivacyProtocol(receipt.protocol),
   };
 
-  const existing = await readServerReceipts();
-  const deduped = existing.filter((item) => item.id !== normalized.id);
-  const updated = [normalized, ...deduped].sort(
-    (a, b) => Date.parse(b.settledAt) - Date.parse(a.settledAt)
-  );
+  return withStateMutex("receipts", async () => {
+    const existing = await readServerReceipts();
+    const deduped = existing.filter((item) => item.id !== normalized.id);
+    const updated = [normalized, ...deduped].sort(
+      (a, b) => Date.parse(b.settledAt) - Date.parse(a.settledAt)
+    );
 
-  await writeJsonState(BLOB_RECEIPTS_PATH, LOCAL_RECEIPTS_FILE, updated);
-  return updated;
-}
-
-let withdrawalWriteQueue: Promise<void> = Promise.resolve();
-
-async function withWithdrawalLock<T>(fn: () => Promise<T>): Promise<T> {
-  const prev = withdrawalWriteQueue;
-  let release!: () => void;
-  withdrawalWriteQueue = new Promise<void>((resolve) => {
-    release = resolve;
+    await writeJsonState(BLOB_RECEIPTS_PATH, LOCAL_RECEIPTS_FILE, updated);
+    return updated;
   });
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-  }
 }
 
 async function sanitizeWithdrawalForPersistence(
@@ -573,7 +576,7 @@ export async function getRecentWithdrawalsStats(
 export async function recordServerWithdrawalAtomic(
   record: WithdrawalRecord
 ): Promise<WithdrawalRecord[]> {
-  return withWithdrawalLock(async () => {
+  return withStateMutex("withdrawals", async () => {
     const existing = await readServerWithdrawals();
     const spentIds = new Set<string>();
     for (const w of existing) {
@@ -841,7 +844,7 @@ export async function releaseWithdrawalReservations(
 export async function addServerWithdrawal(
   record: WithdrawalRecord
 ): Promise<WithdrawalRecord[]> {
-  return withWithdrawalLock(async () => {
+  return withStateMutex("withdrawals", async () => {
     const sanitized = await sanitizeWithdrawalForPersistence(record);
     const existing = await readServerWithdrawals();
     const deduped = existing.filter((item) => item.id !== sanitized.id);
@@ -857,22 +860,6 @@ export async function addServerWithdrawal(
 // ---------------------------------------------------------------------------
 // Multi-Lab Public-Key Registry (Zero Private Keys in Repository)
 // ---------------------------------------------------------------------------
-
-let labKeyRegistryQueue: Promise<unknown> = Promise.resolve();
-
-async function withLabKeyRegistryLock<T>(fn: () => Promise<T>): Promise<T> {
-  const prev = labKeyRegistryQueue;
-  let release!: () => void;
-  labKeyRegistryQueue = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-  }
-}
 
 export async function readRegisteredLabKeys(): Promise<RegisteredLabKeyRecord[]> {
   const stored = await readJsonState<RegisteredLabKeyRecord[]>(
@@ -914,7 +901,7 @@ export async function registerServerLabKey(
     return { ok: false, reason: "invalid_public_key" };
   }
 
-  return withLabKeyRegistryLock(async () => {
+  return withStateMutex("lab-keys", async () => {
     const existingList = await readRegisteredLabKeys();
     const cleanPublicJwk = stripPrivateJwkFields(record.publicKeyJwk);
     const existing = existingList.find((k) => k.labKeyId === record.labKeyId);
@@ -1410,7 +1397,8 @@ async function tryAcquireDistributedMutex(
 
 async function maybeClearStaleMutex(
   blobPath: string,
-  localPath: string
+  localPath: string,
+  staleMs = QUOTA_MUTEX_STALE_MS
 ): Promise<void> {
   try {
     let raw: string | null = null;
@@ -1423,11 +1411,69 @@ async function maybeClearStaleMutex(
     if (!raw) return;
     const parsed = JSON.parse(raw) as { acquiredAt?: string };
     const ts = parsed.acquiredAt ? Date.parse(parsed.acquiredAt) : Number.NaN;
-    if (Number.isFinite(ts) && Date.now() - ts > QUOTA_MUTEX_STALE_MS) {
+    if (Number.isFinite(ts) && Date.now() - ts > staleMs) {
       await deleteLockFile(blobPath, localPath);
     }
   } catch {
     // Ignore parse/race errors while checking stale mutex
+  }
+}
+
+function getStateLockPaths(collectionName: string): {
+  lockBlobPath: string;
+  lockLocalPath: string;
+} {
+  const safeCollection = sanitizeClipId(collectionName);
+  return {
+    lockBlobPath: `${BLOB_STATE_LOCKS_PREFIX}/${safeCollection}.lock.json`,
+    lockLocalPath: path.join(LOCAL_STATE_LOCKS_DIR, `${safeCollection}.lock.json`),
+  };
+}
+
+/**
+ * Cross-instance distributed mutex for shared JSON state collections
+ * (`tasks`, `submissions`, `receipts`, `withdrawals`, `lab-keys`).
+ * Uses exclusive lock creation (`allowOverwrite: false` in Private Vercel Blob
+ * / POSIX `O_EXCL` `wx` locally) with bounded jittered retries and stale lock
+ * recovery so concurrent serverless instances never suffer lost updates.
+ */
+export async function withStateMutex<T>(
+  collectionName: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const { lockBlobPath, lockLocalPath } = getStateLockPaths(collectionName);
+  const ownerToken = `st_${randomBytes(6).toString("hex")}`;
+  let acquired = false;
+
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    acquired = await tryAcquireDistributedMutex(
+      lockBlobPath,
+      lockLocalPath,
+      ownerToken
+    );
+    if (acquired) break;
+    if (attempt > 0 && attempt % 10 === 0) {
+      await maybeClearStaleMutex(
+        lockBlobPath,
+        lockLocalPath,
+        STATE_MUTEX_STALE_MS
+      );
+    }
+    const baseDelayMs = Math.min(8 + attempt * 2, 40);
+    const jitterMs = baseDelayMs + Math.floor(Math.random() * 20);
+    await new Promise((resolve) => setTimeout(resolve, jitterMs));
+  }
+
+  if (!acquired) {
+    throw new Error(
+      `Shared state collection "${collectionName}" is temporarily busy. Please retry shortly.`
+    );
+  }
+
+  try {
+    return await fn();
+  } finally {
+    await deleteLockFile(lockBlobPath, lockLocalPath).catch(() => {});
   }
 }
 

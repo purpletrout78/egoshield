@@ -87,7 +87,7 @@ Every state-mutating and privacy-sensitive API route enforces cryptographic auth
   - **Explicit Pre-Production Sandbox Disclosure:** When `EGOSHIELD_LAB_API_KEY`, `EGOSHIELD_LAB_AUTH_PUBLIC_JWK`, and `EGOSHIELD_PRODUCTION_LAB_AUTH=true` are unset, EgoShield operates in **Open Multi-Lab Sandbox Mode** so multiple independent Labs and evaluators can self-enroll browser-generated public keys and test end-to-end approval live. **This open sandbox enrollment is explicitly NOT production-ready:** production deployments MUST set `EGOSHIELD_PRODUCTION_LAB_AUTH=true` + `EGOSHIELD_LAB_API_KEY` (and/or pre-provision `EGOSHIELD_LAB_AUTH_PUBLIC_JWK`), causing both `POST /api/labs/register-key` and `POST /api/labs/approve-clip` to fail closed (`503` if misconfigured, `401` without constant-time `x-egoshield-lab-key`).
 - **Privacy-Scoped Reads & Hashed Withdrawal Ledger:** `GET /api/receipts` redacts `recipientPayAddress` to `"REDACTED_SHIELDED_PAYADDRESS"` unless authenticated as the owner. `GET /api/relayer-withdraw` returns `withdrawals: []` when unauthenticated (zero wallet/`txHash`/`PayAddress` linkage leaked) and never stores raw `sourcePayAddress` on disk (`sourcePayAddressHash` only).
 - **Distributed Cross-Instance Withdrawal Locks, Abandoned Lock Reconciliation & Atomic Daily Quota:** Before broadcasting `unshieldPayout`, `POST /api/relayer-withdraw` acquires sorted exclusive per-receipt reservations (`egoshield/withdrawal-locks/<id>.json`, storing `withdrawalNullifier`, `reserved -> broadcast_pending -> confirmed`) AND atomically reserves daily per-account (`10` txs, `0.01 tBNB`) and global (`0.025 tBNB`) pool quota inside an exclusive distributed mutex (`egoshield/quota-locks/<YYYY-MM-DD>.lock.json` -> **HTTP `429`**) so parallel serverless instances cannot bypass daily caps or double-withdraw overlapping batches (`[R1, R2]` vs `[R1]`, **HTTP `409`**). Abandoned reservations left by server crashes can be safely resolved via authenticated `POST /api/relayer-withdraw/reconcile`, which checks live on-chain `isWithdrawalNullifierUsed` (strictly failing closed on RPC outage, promoting mined locks to `"confirmed"`, releasing stale pre-broadcast locks only when unused on-chain, and keeping indeterminate `"broadcast_pending"` locks closed unless an on-chain `"reverted"` receipt is confirmed).
-- **Strict Private-Only Blob Storage:** `src/lib/server-store.ts` exclusively uses `access: "private"` and fails closed with `PrivateBlobConfigurationError` (**HTTP `503`**) rather than downgrading to a public Blob store.
+- **Strict Private-Only Blob Storage & Cross-Instance Shared-State Mutex:** `src/lib/server-store.ts` exclusively uses `access: "private"` and fails closed with `PrivateBlobConfigurationError` (**HTTP `503`**) rather than downgrading to a public Blob store. All read-modify-write mutations across shared JSON collections (`tasks.json`, `submissions.json`, `receipts.json`, `withdrawals.json`, `lab-keys.json`) are serialized through a cross-instance distributed mutex (`egoshield/state-locks/<collection>.lock.json` via Private Vercel Blob `allowOverwrite: false` / POSIX `O_EXCL` `wx` with bounded jittered retries and 30-second stale-lock recovery), eliminating lost updates across concurrent serverless instances (with V3 migrating shared JSON collections to a transactional SQL/KV database for high-throughput production).
 
 ---
 
@@ -99,17 +99,18 @@ Clone the repository and run these five commands to independently verify the sma
 # 1. Install dependencies
 npm install
 
-# 2. Run the full automated test suite (64 tests across 4 suites — also verified in GitHub Actions CI)
+# 2. Run the full automated test suite (65 tests across 4 suites — also verified in GitHub Actions CI)
 #    - tests/egoshield-pool-evm.test.mjs  (16 EthereumJS EVM tests: escrow custody, onlyOperator,
 #                                          nonReentrant, nullifier replay defense, unshieldPayout)
 #    - tests/crypto-fair-exchange.test.ts (12 WebCrypto + RSA-OAEP-256 + AnomaPay SDK v2 tests:
 #                                          AES-256-GCM tamper checks, key redaction, CRC32 & receipt checks)
 #    - tests/nym-privacy-audit.test.ts    (10 static & runtime checks: zero IP headers in API routes,
 #                                          zero direct browser BSC-RPC/VLM leaks, zero font/analytics leaks)
-#    - tests/api-security.test.ts         (26 adversarial authorization, HTTP concurrency & recovery tests:
+#    - tests/api-security.test.ts         (27 adversarial authorization, HTTP concurrency & recovery tests:
 #                                          zero hardcoded Lab private keys in git, multi-Lab registration & bounty isolation,
 #                                          ECDSA P-256 auth, 403 mutation locks, 402/403/503 key gates, bilateral Fair-Exchange 403,
 #                                          HTTP-level concurrent POST /api/labs/approve-clip & /api/relayer-withdraw lock races,
+#                                          concurrent multi-contributor write serialization via cross-instance state mutex,
 #                                          deterministic nullifiers, abandoned lock reconciliation, atomic daily quota & private Blob guards)
 npm test
 
