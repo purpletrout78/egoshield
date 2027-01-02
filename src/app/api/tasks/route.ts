@@ -24,6 +24,8 @@ import {
   createServerTask,
   findRegisteredLabKey,
   getStorageMode,
+  PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
   readServerTasks,
 } from "@/lib/server-store";
 import type {
@@ -235,6 +237,12 @@ export async function GET() {
       storageMode: getStorageMode(),
     });
   } catch (err: unknown) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
     const message =
       err instanceof Error ? err.message : "Failed to load tasks.";
     return NextResponse.json({ error: message }, { status: 500 });
@@ -366,6 +374,12 @@ export async function POST(request: Request) {
       { status: 201 }
     );
   } catch (err: unknown) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
     const message =
       err instanceof Error ? err.message : "Failed to create task.";
     return NextResponse.json({ error: message }, { status: 500 });

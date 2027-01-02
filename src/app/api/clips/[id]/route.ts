@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { readServerClip, sanitizeClipId } from "@/lib/server-store";
+import {
+  PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
+  readServerClip,
+  sanitizeClipId,
+} from "@/lib/server-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,6 +47,12 @@ export async function GET(
       },
     });
   } catch (err: unknown) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
     const message =
       err instanceof Error ? err.message : "Failed to read encrypted clip.";
     return NextResponse.json({ error: message }, { status: 500 });

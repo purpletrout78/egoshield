@@ -26,6 +26,9 @@ import {
   addServerSubmission,
   confirmDailyWithdrawalQuota,
   DuplicateWithdrawalReceiptError,
+  maybeClearStaleMutex,
+  PrivateBlobUnavailableError,
+  readDistributedMutex,
   readServerReceipts,
   readServerSubmissions,
   readServerTasks,
@@ -36,6 +39,7 @@ import {
   reconcileAbandonedWithdrawalLock,
   recordServerWithdrawalAtomic,
   releaseDailyWithdrawalQuota,
+  releaseDistributedMutexIfOwner,
   releaseSettlementReservations,
   releaseWithdrawalReservations,
   reserveDailyWithdrawalQuota,
@@ -43,6 +47,7 @@ import {
   reserveSubmissionsForSettlement,
   transitionSettlementLocks,
   transitionWithdrawalLocks,
+  tryAcquireDistributedMutex,
 } from "../src/lib/server-store";
 import type {
   SettlementReceipt,
@@ -2226,4 +2231,215 @@ test("27. Concurrent multi-contributor writes: 6 simultaneous POST /api/submissi
     assert.equal(found.recipientPayAddress, expected.recipientPayAddress);
     assert.deepEqual(found.submissionIds, expected.submissionIds);
   }
+});
+
+test("28. Owner-token-aware mutex release & stale lock safety prevent stalled owners from deleting a newer owner's lock", async () => {
+  const lockBlobPath = "egoshield/state-locks/test-owner-token.lock.json";
+  const lockLocalPath = path.join(
+    LOCAL_STORE_DIR,
+    "state-locks",
+    "test-owner-token.lock.json"
+  );
+  const ownerTokenA = `st_owner_a_${randomHex(4)}`;
+  const ownerTokenB = `st_owner_b_${randomHex(4)}`;
+
+  // 28a. Owner A acquires the lock exclusively; Owner B cannot acquire while active
+  assert.equal(
+    await tryAcquireDistributedMutex(lockBlobPath, lockLocalPath, ownerTokenA),
+    true
+  );
+  assert.equal(
+    await tryAcquireDistributedMutex(lockBlobPath, lockLocalPath, ownerTokenB),
+    false
+  );
+
+  // Fresh lock is NOT cleared by maybeClearStaleMutex
+  assert.equal(
+    await maybeClearStaleMutex(lockBlobPath, lockLocalPath, 30_000),
+    false
+  );
+  assert.equal(
+    (await readDistributedMutex(lockBlobPath, lockLocalPath))?.ownerToken,
+    ownerTokenA
+  );
+
+  // 28b. Simulate Owner A stalling past the stale threshold -> stale recovery clears Owner A and Owner B reclaims
+  const stalePayload = JSON.stringify({
+    ownerToken: ownerTokenA,
+    acquiredAt: new Date(Date.now() - 60_000).toISOString(),
+  });
+  await fs.writeFile(lockLocalPath, stalePayload, "utf8");
+
+  assert.equal(
+    await maybeClearStaleMutex(lockBlobPath, lockLocalPath, 30_000),
+    true
+  );
+  assert.equal(
+    await tryAcquireDistributedMutex(lockBlobPath, lockLocalPath, ownerTokenB),
+    true
+  );
+
+  // Fresh Owner B lock is NOT cleared by stale recovery
+  assert.equal(
+    await maybeClearStaleMutex(lockBlobPath, lockLocalPath, 30_000),
+    false
+  );
+
+  // 28c. Stalled Owner A wakes up and attempts release -> MUST return false and leave Owner B's lock intact
+  const staleReleaseOk = await releaseDistributedMutexIfOwner(
+    lockBlobPath,
+    lockLocalPath,
+    ownerTokenA
+  );
+  assert.equal(staleReleaseOk, false);
+
+  const lockAfterStaleRelease = await readDistributedMutex(
+    lockBlobPath,
+    lockLocalPath
+  );
+  assert.ok(lockAfterStaleRelease, "Owner B's lock must still exist on disk");
+  assert.equal(lockAfterStaleRelease.ownerToken, ownerTokenB);
+
+  const rawLockOnDisk = JSON.parse(
+    await fs.readFile(lockLocalPath, "utf8")
+  ) as { ownerToken?: string };
+  assert.equal(rawLockOnDisk.ownerToken, ownerTokenB);
+
+  // 28d. Owner B releases its own lock -> MUST return true and remove the lock file cleanly
+  const ownerBReleaseOk = await releaseDistributedMutexIfOwner(
+    lockBlobPath,
+    lockLocalPath,
+    ownerTokenB
+  );
+  assert.equal(ownerBReleaseOk, true);
+  assert.equal(await readDistributedMutex(lockBlobPath, lockLocalPath), null);
+  await assert.rejects(
+    fs.access(lockLocalPath),
+    (err: unknown) =>
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      (err as { code?: string }).code === "ENOENT"
+  );
+});
+
+test("29. Strictly fail-closed storage reads reject corrupted/unavailable storage with PrivateBlobUnavailableError (503) without overwriting existing data + conditional ETag invariants", async () => {
+  const submissionsPath = path.join(LOCAL_STORE_DIR, "submissions.json");
+  const corruptedContent = "{corrupted-storage-outage";
+
+  await fs.mkdir(LOCAL_STORE_DIR, { recursive: true });
+  await fs.writeFile(submissionsPath, corruptedContent, "utf8");
+
+  // 29a. readServerSubmissions() MUST reject with PrivateBlobUnavailableError (never silently return [])
+  await assert.rejects(
+    readServerSubmissions(),
+    (err: unknown) => err instanceof PrivateBlobUnavailableError
+  );
+
+  // 29b. API route GET /api/submissions MUST fail closed with HTTP 503
+  const apiRes = await submissionsRoute.GET();
+  assert.equal(apiRes.status, 503);
+
+  // 29c. addServerSubmission() MUST reject with PrivateBlobUnavailableError AND MUST NOT overwrite or wipe submissions.json
+  const candidateSub = buildSubmissionPayload({
+    id: `sub_fail_closed_${randomHex(4)}`,
+  });
+  await assert.rejects(
+    addServerSubmission(candidateSub),
+    (err: unknown) => err instanceof PrivateBlobUnavailableError
+  );
+
+  const afterRaw = await fs.readFile(submissionsPath, "utf8");
+  assert.equal(
+    afterRaw,
+    corruptedContent,
+    "Corrupted or unreadable submissions.json must NEVER be overwritten or wiped by a failed mutation"
+  );
+
+  // 29d. Static security invariants on src/lib/server-store.ts
+  const serverStoreSource = await fs.readFile(
+    path.join(PROJECT_ROOT, "src", "lib", "server-store.ts"),
+    "utf8"
+  );
+
+  const getPrivateBlobStart = serverStoreSource.indexOf(
+    "export async function getPrivateBlobResponse("
+  );
+  const getPrivateBlobEnd = serverStoreSource.indexOf(
+    "async function readJsonState<T>(",
+    getPrivateBlobStart
+  );
+  assert.ok(
+    getPrivateBlobStart >= 0 && getPrivateBlobEnd > getPrivateBlobStart,
+    "getPrivateBlobResponse must exist in src/lib/server-store.ts"
+  );
+  const getPrivateBlobBody = serverStoreSource.slice(
+    getPrivateBlobStart,
+    getPrivateBlobEnd
+  );
+  assert.equal(
+    getPrivateBlobBody.includes("throw new PrivateBlobUnavailableError"),
+    true,
+    "getPrivateBlobResponse must throw PrivateBlobUnavailableError on unexpected storage/network errors"
+  );
+  assert.equal(
+    getPrivateBlobBody.includes("isNotFoundBlobError"),
+    true,
+    "getPrivateBlobResponse must return null only for genuine missing/not-found blobs"
+  );
+
+  const releaseMutexStart = serverStoreSource.indexOf(
+    "export async function releaseDistributedMutexIfOwner("
+  );
+  const staleMutexStart = serverStoreSource.indexOf(
+    "export async function maybeClearStaleMutex("
+  );
+  const statePathsStart = serverStoreSource.indexOf(
+    "function getStateLockPaths("
+  );
+  assert.ok(
+    releaseMutexStart >= 0 &&
+      staleMutexStart > releaseMutexStart &&
+      statePathsStart > staleMutexStart
+  );
+  const releaseMutexBody = serverStoreSource.slice(
+    releaseMutexStart,
+    staleMutexStart
+  );
+  const staleMutexBody = serverStoreSource.slice(
+    staleMutexStart,
+    statePathsStart
+  );
+  assert.equal(
+    /del\([\s\S]*?ifMatch\s*:\s*current\.etag/.test(releaseMutexBody),
+    true,
+    "releaseDistributedMutexIfOwner must use conditional ETag ifMatch on Vercel Blob del()"
+  );
+  assert.equal(
+    /del\([\s\S]*?ifMatch\s*:\s*current\.etag/.test(staleMutexBody),
+    true,
+    "maybeClearStaleMutex must use conditional ETag ifMatch on Vercel Blob del()"
+  );
+
+  const withStateStart = serverStoreSource.indexOf(
+    "export async function withStateMutex<T>("
+  );
+  const readDailyStart = serverStoreSource.indexOf(
+    "async function readDailyQuotaDoc("
+  );
+  assert.ok(withStateStart >= 0 && readDailyStart > withStateStart);
+  const mutexWrappersBody = serverStoreSource.slice(
+    withStateStart,
+    readDailyStart
+  );
+  assert.equal(
+    mutexWrappersBody.includes("deleteLockFile("),
+    false,
+    "withStateMutex and withDailyQuotaMutex must NEVER call unconditional deleteLockFile()"
+  );
+  assert.equal(
+    (mutexWrappersBody.match(/releaseDistributedMutexIfOwner\(/g) ?? []).length >= 2,
+    true,
+    "Both withStateMutex and withDailyQuotaMutex must release locks via releaseDistributedMutexIfOwner()"
+  );
 });

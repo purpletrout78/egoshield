@@ -7,6 +7,7 @@ import {
 } from "@/lib/egoshield-contract";
 import {
   PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
   readServerReceipts,
   readServerSubmissions,
   sanitizeClipId,
@@ -213,7 +214,10 @@ export async function GET(
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
-    if (err instanceof PrivateBlobConfigurationError) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
       return NextResponse.json(
         { ok: false, locked: true, onChainVerified: false, error: err.message },
         { status: 503, headers: NO_STORE_HEADERS }

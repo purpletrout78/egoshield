@@ -27,6 +27,7 @@ import {
   findAuthPublicKeyForPayAddress,
   markServerSubmissionsSettled,
   PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
   readServerSubmissions,
   readServerTasks,
   releaseSettlementReservations,
@@ -536,7 +537,10 @@ export async function POST(request: Request) {
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
-    if (err instanceof PrivateBlobConfigurationError) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
       return NextResponse.json(
         {
           ok: false,

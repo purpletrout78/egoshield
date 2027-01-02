@@ -1,7 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { del, get, put } from "@vercel/blob";
+import {
+  BlobNotFoundError,
+  BlobPreconditionFailedError,
+  BlobStoreNotFoundError,
+  del,
+  get,
+  put,
+} from "@vercel/blob";
 import { keccak256, toBytes } from "viem";
 import {
   hashPayAddress,
@@ -173,6 +180,15 @@ export class PrivateBlobConfigurationError extends Error {
   }
 }
 
+export class PrivateBlobUnavailableError extends Error {
+  readonly statusCode = 503;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "PrivateBlobUnavailableError";
+  }
+}
+
 export class DuplicateWithdrawalReceiptError extends Error {
   readonly duplicateReceiptIds: string[];
 
@@ -190,6 +206,47 @@ function isPrivateBlobAccessMismatchError(err: unknown): boolean {
     msg.includes("public store") ||
     msg.includes("cannot use private access") ||
     (msg.includes("store") && msg.includes("access") && msg.includes("public"))
+  );
+}
+
+function isNotFoundBlobError(err: unknown): boolean {
+  if (
+    err instanceof BlobStoreNotFoundError ||
+    (err instanceof Error && err.name === "BlobStoreNotFoundError")
+  ) {
+    return false;
+  }
+  if (
+    err instanceof BlobNotFoundError ||
+    (err instanceof Error && err.name === "BlobNotFoundError")
+  ) {
+    return true;
+  }
+  const msg =
+    err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("404") ||
+    msg.includes("not found") ||
+    msg.includes("blob does not exist") ||
+    msg.includes("no such")
+  );
+}
+
+function isPreconditionFailedBlobError(err: unknown): boolean {
+  if (
+    err instanceof BlobPreconditionFailedError ||
+    (err instanceof Error && err.name === "BlobPreconditionFailedError")
+  ) {
+    return true;
+  }
+  const msg =
+    err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("precondition") ||
+    msg.includes("412") ||
+    msg.includes("if-match") ||
+    msg.includes("ifmatch") ||
+    msg.includes("etag")
   );
 }
 
@@ -222,25 +279,35 @@ export async function getPrivateBlobResponse(
 ): Promise<Response | null> {
   try {
     const result = await get(pathname, { access: "private", useCache: false });
-    if (!result || result.statusCode !== 200 || !result.stream) {
+    if (result === null) {
       return null;
+    }
+    if (result.statusCode !== 200 || !result.stream) {
+      throw new PrivateBlobUnavailableError(
+        `Private Vercel Blob returned unexpected status ${String(result.statusCode)} for '${pathname}'.`
+      );
     }
     return new Response(result.stream);
   } catch (err: unknown) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
+      throw err;
+    }
     if (isPrivateBlobAccessMismatchError(err)) {
       throw new PrivateBlobConfigurationError(
         "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
       );
     }
-    const msg = err instanceof Error ? err.message.toLowerCase() : "";
-    if (
-      msg.includes("not found") ||
-      msg.includes("404") ||
-      msg.includes("does not exist")
-    ) {
+    if (isNotFoundBlobError(err)) {
       return null;
     }
-    return null;
+    throw new PrivateBlobUnavailableError(
+      `Private Vercel Blob read failed for '${pathname}': ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
   }
 }
 
@@ -253,7 +320,15 @@ async function readJsonState<T>(
     if (!response) {
       return null;
     }
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch (err: unknown) {
+      throw new PrivateBlobUnavailableError(
+        `Failed to parse JSON state from private blob '${blobPathname}': ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
   }
 
   try {
@@ -267,7 +342,11 @@ async function readJsonState<T>(
     if (code === "ENOENT") {
       return null;
     }
-    return null;
+    throw new PrivateBlobUnavailableError(
+      `Failed to read local JSON state '${path.basename(localFilePath)}': ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
   }
 }
 
@@ -668,15 +747,30 @@ export async function readWithdrawalLock(
     if (!response) return null;
     try {
       return (await response.json()) as WithdrawalLockRecord;
-    } catch {
-      return null;
+    } catch (err: unknown) {
+      throw new PrivateBlobUnavailableError(
+        `Corrupted withdrawal lock JSON for '${receiptId}': ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
     }
   }
   try {
     const raw = await fs.readFile(localPath, "utf8");
     return JSON.parse(raw) as WithdrawalLockRecord;
-  } catch {
-    return null;
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "ENOENT") {
+      return null;
+    }
+    throw new PrivateBlobUnavailableError(
+      `Failed to read local withdrawal lock '${receiptId}': ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
   }
 }
 
@@ -972,15 +1066,30 @@ export async function readSettlementLock(
     if (!response) return null;
     try {
       return (await response.json()) as SettlementLockRecord;
-    } catch {
-      return null;
+    } catch (err: unknown) {
+      throw new PrivateBlobUnavailableError(
+        `Corrupted settlement lock JSON for '${submissionId}': ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
     }
   }
   try {
     const raw = await fs.readFile(localPath, "utf8");
     return JSON.parse(raw) as SettlementLockRecord;
-  } catch {
-    return null;
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "ENOENT") {
+      return null;
+    }
+    throw new PrivateBlobUnavailableError(
+      `Failed to read local settlement lock '${submissionId}': ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
   }
 }
 
@@ -1341,7 +1450,84 @@ function getQuotaPaths(dateKey: string): {
   };
 }
 
-async function tryAcquireDistributedMutex(
+export async function readDistributedMutex(
+  blobPath: string,
+  localPath: string
+): Promise<{ ownerToken: string; acquiredAt: string; etag?: string } | null> {
+  if (getStorageMode() === "vercel_blob") {
+    try {
+      const result = await get(blobPath, {
+        access: "private",
+        useCache: false,
+      });
+      if (!result || result.statusCode !== 200 || !result.stream) {
+        return null;
+      }
+      const parsed = (await new Response(result.stream).json()) as {
+        ownerToken?: unknown;
+        acquiredAt?: unknown;
+      };
+      if (
+        typeof parsed?.ownerToken !== "string" ||
+        typeof parsed?.acquiredAt !== "string"
+      ) {
+        return null;
+      }
+      return {
+        ownerToken: parsed.ownerToken,
+        acquiredAt: parsed.acquiredAt,
+        etag: result.blob.etag,
+      };
+    } catch (err: unknown) {
+      if (isPrivateBlobAccessMismatchError(err)) {
+        throw new PrivateBlobConfigurationError(
+          "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+        );
+      }
+      if (isNotFoundBlobError(err) || err instanceof SyntaxError) {
+        return null;
+      }
+      throw new PrivateBlobUnavailableError(
+        `Private Vercel Blob mutex read failed for '${blobPath}': ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
+  try {
+    const raw = await fs.readFile(localPath, "utf8");
+    const parsed = JSON.parse(raw) as {
+      ownerToken?: unknown;
+      acquiredAt?: unknown;
+    };
+    if (
+      typeof parsed?.ownerToken !== "string" ||
+      typeof parsed?.acquiredAt !== "string"
+    ) {
+      return null;
+    }
+    return {
+      ownerToken: parsed.ownerToken,
+      acquiredAt: parsed.acquiredAt,
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "ENOENT" || err instanceof SyntaxError) {
+      return null;
+    }
+    throw new PrivateBlobUnavailableError(
+      `Failed to read local mutex '${path.basename(localPath)}': ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+export async function tryAcquireDistributedMutex(
   blobPath: string,
   localPath: string,
   ownerToken: string
@@ -1395,27 +1581,116 @@ async function tryAcquireDistributedMutex(
   }
 }
 
-async function maybeClearStaleMutex(
+export async function releaseDistributedMutexIfOwner(
+  blobPath: string,
+  localPath: string,
+  expectedOwnerToken: string
+): Promise<boolean> {
+  const current = await readDistributedMutex(blobPath, localPath);
+  if (!current || current.ownerToken !== expectedOwnerToken) {
+    return false;
+  }
+
+  if (getStorageMode() === "vercel_blob") {
+    try {
+      await del(blobPath, current.etag ? { ifMatch: current.etag } : undefined);
+      return true;
+    } catch (err: unknown) {
+      if (isPrivateBlobAccessMismatchError(err)) {
+        throw new PrivateBlobConfigurationError(
+          "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+        );
+      }
+      if (
+        isPreconditionFailedBlobError(err) ||
+        isNotFoundBlobError(err)
+      ) {
+        return false;
+      }
+      throw new PrivateBlobUnavailableError(
+        `Private Vercel Blob mutex release failed for '${blobPath}': ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
+  const verified = await readDistributedMutex(blobPath, localPath);
+  if (!verified || verified.ownerToken !== expectedOwnerToken) {
+    return false;
+  }
+  try {
+    await fs.unlink(localPath);
+    return true;
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "ENOENT") {
+      return false;
+    }
+    throw err;
+  }
+}
+
+export async function maybeClearStaleMutex(
   blobPath: string,
   localPath: string,
   staleMs = QUOTA_MUTEX_STALE_MS
-): Promise<void> {
+): Promise<boolean> {
   try {
-    let raw: string | null = null;
+    const current = await readDistributedMutex(blobPath, localPath);
+    if (!current) {
+      return false;
+    }
+    const ts = Date.parse(current.acquiredAt);
+    if (!Number.isFinite(ts) || Date.now() - ts <= staleMs) {
+      return false;
+    }
+
     if (getStorageMode() === "vercel_blob") {
-      const res = await getPrivateBlobResponse(blobPath);
-      if (res) raw = await res.text();
-    } else {
-      raw = await fs.readFile(localPath, "utf8").catch(() => null);
+      try {
+        await del(
+          blobPath,
+          current.etag ? { ifMatch: current.etag } : undefined
+        );
+        return true;
+      } catch (err: unknown) {
+        if (isPrivateBlobAccessMismatchError(err)) {
+          throw new PrivateBlobConfigurationError(
+            "Private Vercel Blob storage is required. Refusing to downgrade to public storage."
+          );
+        }
+        if (
+          isPreconditionFailedBlobError(err) ||
+          isNotFoundBlobError(err)
+        ) {
+          return false;
+        }
+        return false;
+      }
     }
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as { acquiredAt?: string };
-    const ts = parsed.acquiredAt ? Date.parse(parsed.acquiredAt) : Number.NaN;
-    if (Number.isFinite(ts) && Date.now() - ts > staleMs) {
-      await deleteLockFile(blobPath, localPath);
+
+    const verified = await readDistributedMutex(blobPath, localPath);
+    if (!verified || verified.ownerToken !== current.ownerToken) {
+      return false;
     }
-  } catch {
-    // Ignore parse/race errors while checking stale mutex
+    const verifiedTs = Date.parse(verified.acquiredAt);
+    if (!Number.isFinite(verifiedTs) || Date.now() - verifiedTs <= staleMs) {
+      return false;
+    }
+    try {
+      await fs.unlink(localPath);
+      return true;
+    } catch {
+      return false;
+    }
+  } catch (err: unknown) {
+    if (err instanceof PrivateBlobConfigurationError) {
+      throw err;
+    }
+    return false;
   }
 }
 
@@ -1434,8 +1709,9 @@ function getStateLockPaths(collectionName: string): {
  * Cross-instance distributed mutex for shared JSON state collections
  * (`tasks`, `submissions`, `receipts`, `withdrawals`, `lab-keys`).
  * Uses exclusive lock creation (`allowOverwrite: false` in Private Vercel Blob
- * / POSIX `O_EXCL` `wx` locally) with bounded jittered retries and stale lock
- * recovery so concurrent serverless instances never suffer lost updates.
+ * / POSIX `O_EXCL` `wx` locally) with bounded jittered retries, owner-token +
+ * ETag (`ifMatch`) conditional release, and stale-lock recovery so concurrent
+ * serverless instances never suffer lost updates or delete a newer owner's lock.
  */
 export async function withStateMutex<T>(
   collectionName: string,
@@ -1473,7 +1749,11 @@ export async function withStateMutex<T>(
   try {
     return await fn();
   } finally {
-    await deleteLockFile(lockBlobPath, lockLocalPath).catch(() => {});
+    await releaseDistributedMutexIfOwner(
+      lockBlobPath,
+      lockLocalPath,
+      ownerToken
+    ).catch(() => false);
   }
 }
 
@@ -1508,7 +1788,11 @@ async function withDailyQuotaMutex<T>(
   try {
     return await fn();
   } finally {
-    await deleteLockFile(lockBlobPath, lockLocalPath).catch(() => {});
+    await releaseDistributedMutexIfOwner(
+      lockBlobPath,
+      lockLocalPath,
+      ownerToken
+    ).catch(() => false);
   }
 }
 
@@ -1699,7 +1983,11 @@ export async function readServerClip(
         ? (err as { code?: string }).code
         : undefined;
     if (code !== "ENOENT") {
-      return null;
+      throw new PrivateBlobUnavailableError(
+        `Failed to read local encrypted clip '${safeId}': ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
     }
   }
 

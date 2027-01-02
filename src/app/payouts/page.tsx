@@ -1268,8 +1268,9 @@ export default function PayoutsPage() {
                         <span>What Public BscScan Sees</span>
                       </div>
                       <p className="mt-1.5 text-xs text-zinc-400">
-                        Zero link to your home video, task category, lab
-                        sponsor, or personal wallet.
+                        No on-chain link to your home video, household
+                        identity, or confidential Lab task. Step 2 cash-out
+                        transactions remain publicly auditable.
                       </p>
 
                       <dl className="mt-4 min-w-0 space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 font-mono text-xs">

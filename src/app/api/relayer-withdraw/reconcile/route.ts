@@ -14,6 +14,7 @@ import {
 import {
   findAuthPublicKeyForPayAddress,
   PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
   readServerReceipts,
   reconcileAbandonedWithdrawalLock,
 } from "@/lib/server-store";
@@ -229,7 +230,10 @@ export async function POST(request: Request) {
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
-    if (err instanceof PrivateBlobConfigurationError) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
       return NextResponse.json(
         { ok: false, error: err.message },
         { status: 503, headers: NO_STORE_HEADERS }

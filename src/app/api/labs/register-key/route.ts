@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth-signature";
 import {
   PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
   readRegisteredLabKeys,
   registerServerLabKey,
 } from "@/lib/server-store";
@@ -60,7 +61,10 @@ export async function GET() {
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
-    if (err instanceof PrivateBlobConfigurationError) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
       return NextResponse.json(
         { ok: false, error: err.message },
         { status: 503, headers: NO_STORE_HEADERS }
@@ -240,7 +244,10 @@ export async function POST(request: Request) {
       { status: result.existed ? 200 : 201, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
-    if (err instanceof PrivateBlobConfigurationError) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
       return NextResponse.json(
         { ok: false, error: err.message },
         { status: 503, headers: NO_STORE_HEADERS }

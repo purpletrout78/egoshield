@@ -30,6 +30,7 @@ import {
   findRegisteredLabKey,
   markServerSubmissionsSettled,
   PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
   readServerReceipts,
   readServerSubmissions,
   readServerTasks,
@@ -534,7 +535,10 @@ export async function POST(request: Request) {
       { status: 201, headers: NO_STORE_HEADERS }
     );
   } catch (err: unknown) {
-    if (err instanceof PrivateBlobConfigurationError) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
       return NextResponse.json(
         {
           ok: false,

@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { sanitizeClipId, saveServerClip } from "@/lib/server-store";
+import {
+  PrivateBlobConfigurationError,
+  PrivateBlobUnavailableError,
+  sanitizeClipId,
+  saveServerClip,
+} from "@/lib/server-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -69,6 +74,12 @@ export async function POST(request: Request) {
     const saved = await saveServerClip(safeId, new Uint8Array(arrayBuffer));
     return NextResponse.json(saved, { status: 201 });
   } catch (err: unknown) {
+    if (
+      err instanceof PrivateBlobConfigurationError ||
+      err instanceof PrivateBlobUnavailableError
+    ) {
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
     const message =
       err instanceof Error
         ? err.message
